@@ -1,6 +1,5 @@
 // 全局共享状态：所有 feature 模块读写同一个 state，避免层层传参
 import { saveData } from './store.js';
-import { notifyChanged } from './sync.js';
 import { toast } from './utils.js';
 
 export const state = {
@@ -36,7 +35,8 @@ export const state = {
 };
 
 export function persist() {
+  // U 盘式备份：本地保存就是保存到 chrome.storage.local，不再自动推网盘。
+  // 备份是用户在设置里点「保存到网盘」的显式动作。
   return saveData(state.data)
-    .then((changed) => notifyChanged(changed))
     .catch(() => toast('保存失败'));
 }

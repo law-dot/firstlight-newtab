@@ -6,7 +6,7 @@ export const VERSION =
     : '1.0.0';
 import { loadData, isRecentLocalWrite } from './core/store.js';
 import { state, persist } from './core/state.js';
-import { initSync, onSyncRemote, backgroundPull } from './core/sync.js';
+import { initSync, onSyncRemote } from './core/sync.js';
 import { drainPendingAdds, drainPendingReads, watchPendingAdds } from './core/pending.js';
 import { $, $$, toast } from './core/utils.js';
 
@@ -46,12 +46,8 @@ init().catch((err) => {
 async function init() {
   state.data = await loadData();
   state.activeGroupId = state.data.groups[0]?.id ?? null;
-  // 同步开启时，启动合并可能从远端拉回更新的数据
-  if (await initSync()) {
-    state.data = await loadData();
-    state.activeGroupId = state.data.groups[0]?.id ?? null;
-  }
-  /* 其他设备推送更新时：重载数据并刷新界面。
+  await initSync(); // 只挂本机多窗口监听；U 盘式备份不启动时拉网盘
+  /* 本机其他窗口改了数据时：重载并刷新界面。
      1.4.1：加一道内容比对 —— 同步引擎的回声、我们自己刚写上去的推送，
      都会走到这里。数据一模一样却重画一遍整页（连壁纸一起重设），
      多窗口/多设备下就是肉眼可见的闪屏。内容没变直接跳过。
@@ -134,10 +130,7 @@ async function init() {
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) fxStop();
-    else {
-      fxSync();
-      backgroundPull(); // WebDAV 模式：切回前台顺手拉一次云端（内部 10 分钟节流），拉到更新走 onSyncRemote 同一条重渲染路径
-    }
+    else fxSync();
   });
 
   fxSync();

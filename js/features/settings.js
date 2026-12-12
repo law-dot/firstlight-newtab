@@ -6,9 +6,8 @@ import {
   loadData, loadSyncConf, saveSyncConf, clearWebdavCreds
 } from '../core/store.js';
 import {
-  initSync, overwriteLocalFromRemote, overwriteRemoteFromLocal,
-  syncNow, getSyncStatus, testWebdav, davErrText,
-  reloadSyncConf, diagnoseWebdav
+  initSync, applySyncMode, backupToCloud, restoreFromCloud,
+  getSyncStatus, davErrText, reloadSyncConf, diagnoseWebdav
 } from '../core/sync.js';
 import { renderWeather, refreshWeather, WEATHER_TTL, fxSync } from './weather.js';
 import { applyWallpaper } from './wallpaper.js';
@@ -227,18 +226,16 @@ function paintSyncUI() {
   if (!syncConf) return;
   const on = syncConf.mode === 'snapshot';
   $$('#syncSeg button').forEach((b) => b.classList.toggle('on', b.dataset.val === syncConf.mode));
-  for (const id of ['#btnSyncPull', '#btnSyncPush']) {
-    const btn = $(id);
-    if (btn) btn.hidden = !on;
-  }
   const davForm = $('#webdavForm');
   const actions = $('#syncActions');
+  const backupHint = $('#syncBackupHint');
   const status = $('#syncStatus');
   if (davForm) davForm.hidden = !on;
   if (actions) actions.hidden = !on;
+  if (backupHint) backupHint.hidden = !on;
   if (status) { status.hidden = true; status.textContent = ''; }
   $('#syncHint').textContent = on
-    ? '本机一有改动就把全部数据整包备份到你的网盘；新装机或另一台电脑发现新备份时，直接用云端覆盖本机，不再询问。'
+    ? '像用 U 盘一样手动备份：网盘只在点按钮时才读写，不会自动上传或覆盖。'
     : '数据只保存在本机，不上传任何服务器。';
   // 回填只在没编辑时做：否则用户正打着密码，一次状态刷新就把输入清空
   const editing = ['davUrl', 'davUser', 'davPass'].includes(document.activeElement?.id);
@@ -260,32 +257,30 @@ function fmtSide(tag, s) {
   return `${tag}：${s.records} 条记录 · ${s.groups} 个分组 / ${s.sites} 个站点 · 待办 ${s.todos} · 日程 ${s.events} · 订阅 ${s.feeds} · 稍后读 ${s.reading || 0} · 约 ${fmtBytes(s.bytes)}`;
 }
 
-function formatSyncStatus(st) {
+function formatSyncStatus(st, diagRows) {
   const t = (ts) => (ts ? new Date(ts).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '从未');
-  if (!st.active) return '模式：未开启同步';
+  if (!st.active) return '模式：未开启备份';
   const lines = [
-    '模式：网盘备份（整包覆盖）',
+    '模式：U 盘式网盘备份（手动保存 / 恢复）',
     `服务器：${st.url}`,
-    `上次同步：${t(st.lastSyncAt)}`,
     '',
     fmtSide('本机', st.local),
     fmtSide('云端', st.remote),
     ''
   ];
-  if (st.error) {
-    lines.push(`⚠ 云端读取失败：${davErrText(st.error)}`);
-    return lines.join('\n');
-  }
   if (!st.remote) {
-    lines.push('云端还没有备份，保存并连接后会自动推一份上去。');
-    return lines.join('\n');
+    lines.push('云端还没有备份。点「保存到网盘」把本机这份存上去。');
+  } else {
+    lines.push(`云端备份时间：${t(st.remoteSavedAt)}`);
+    lines.push(`云端备份大小：${fmtBytes(st.remote.bytes)}`);
+    lines.push(`天气城市：本机「${st.localCity || '未设置'}」 · 云端「${st.remoteCity || '未设置'}」`);
+    lines.push('ℹ 本页只显示两份各自的现状，不判断谁新谁旧——刚在哪台改过，就在那台点「保存到网盘」。');
   }
-  lines.push(`备份时间：${t(st.remoteSavedAt)} · 来自设备 ${st.remoteDeviceId || '?'}`);
-  lines.push(`备份代际：云端 gen ${st.remoteGen || 0} · 本机已应用 gen ${st.myGen || 0}`);
-  lines.push(`天气城市：本机「${st.localCity || '未设置'}」 · 云端「${st.remoteCity || '未设置'}」`);
-  lines.push(st.remoteGen > st.myGen
-    ? 'ℹ 云端有更新的备份，下次同步会直接整包覆盖本机（不弹窗）。'
-    : '✓ 两边代际一致。');
+  if (st.error) lines.push(`⚠ 云端读取失败：${davErrText(st.error)}`);
+  if (diagRows?.length) {
+    lines.push('', '连接诊断：');
+    lines.push(...diagRows.map((r) => `${r.ok ? '✓' : '✗'} ${r.name}：${r.detail}`));
+  }
   return lines.join('\n');
 }
 
@@ -295,33 +290,20 @@ async function refreshSyncStatus() {
   el.textContent = '正在读取…';
   try {
     const st = await getSyncStatus();
+    // 连接诊断并进状态面板：一次点击同时给出「有没有备份」和「连接好不好」
+    const dconf = {
+      url: $('#davUrl').value.trim(),
+      username: $('#davUser').value.trim(),
+      password: $('#davPass').value
+    };
+    const diagRows = await diagnoseWebdav(dconf);
     syncConf = await loadSyncConf();
     paintSyncUI();          // 会按新模式重排表单（并清空 status 文本）
-    el.textContent = formatSyncStatus(st);
+    el.textContent = formatSyncStatus(st, diagRows);
     el.hidden = false;
   } catch (err) {
     el.textContent = `读取失败：${err?.message || err}`;
   }
-}
-
-async function doSyncNow() {
-  toast('正在同步…');
-  const r = await syncNow();
-  if (!r.ok) {
-    toast(`同步失败：${davErrText(r.reason)}`, 5000);
-    // 顺手把诊断摊开，省得用户再点一次
-    if (syncConf?.mode === 'snapshot' && $('#davUrl')?.value) await runDavDiag(true);
-    return;
-  }
-  if (r.pulled) {
-    state.data = await loadData();
-    renderAll();
-    applyTheme();
-    await applyWallpaper();
-  }
-  syncConf = await loadSyncConf();
-  paintSyncUI();
-  toast(r.pulled ? '同步完成，本机已按云端更新' : '同步完成');
 }
 
 /* ---- WebDAV 配置 ---- */
@@ -360,54 +342,10 @@ async function saveWebdav() {
   }
   syncConf = { ...syncConf, mode: 'snapshot', webdav: { url, username, password } };
   await saveSyncConf(syncConf);
-  // 关键：同步引擎自己也缓存了一份 conf。不刷新它，它仍用旧配置（甚至没有账号密码），
-  // 于是「测试连接成功」之后紧接着的第一次同步就会失败。
+  // 同步引擎自己也缓存了一份 conf，必须刷新，否则后面的保存/恢复还用旧配置。
   await reloadSyncConf();
-  toast('正在连接并推送第一份快照…');
-  const r = await syncNow();
-  if (!r.ok) {
-    toast(`已保存配置，但同步失败：${davErrText(r.reason)}`, 5000);
-    // 失败别让用户猜，直接把诊断结果摊开
-    await runDavDiag(true);
-  } else {
-    toast(r.pulled ? '已连接，云端数据并入了本机' : '已连接，快照已推送到网盘');
-  }
-  syncConf = await loadSyncConf();
   paintSyncUI();
-}
-
-async function testDav() {
-  const url = $('#davUrl').value.trim();
-  if (!/^https?:\/\//i.test(url)) {
-    toast('地址要以 http(s):// 开头');
-    return;
-  }
-  if (!(await requestDavOrigin(url))) {
-    toast('没有该域名的网络权限');
-    return;
-  }
-  const username = $('#davUser').value.trim();
-  const password = $('#davPass').value;
-  if (!username || !password) {
-    toast('账号和密码都要填（坚果云：注册邮箱 + 应用密码）', 4000);
-    return;
-  }
-  toast('正在测试连接（读写各测一次）…');
-  const r = await testWebdav({ url, username, password }, syncConf?.mode);
-  if (!r.ok) {
-    toast(`连接失败：${davErrText(r.reason)}`, 5000);
-    await runDavDiag(false);
-    return;
-  }
-  const note = r.probeBlocked
-    ? '（临时文件被网盘拒收，已改用快照路径验证可写）'
-    : '';
-  toast(
-    r.hasSnapshot
-      ? `连接成功：能读能写，云端已有本插件的快照${note}`
-      : `连接成功：能读能写，云端还没有快照（保存后会推上去）${note}`,
-    4500
-  );
+  toast('配置已保存。现在可以「保存到网盘」，或「从网盘恢复」', 4500);
 }
 
 /* 清除本机保存的网盘凭据。
@@ -417,8 +355,8 @@ async function testDav() {
    只清密码并切回「关闭」，URL/账号保留，重新输入密码即可恢复。 */
 async function clearDavCreds() {
   const yes = window.confirm(
-    '清除后本机不再保存网盘密码，同步会切回「关闭」。\n' +
-      '网盘上的快照不会删除，重新填写密码即可继续同步。\n\n确定清除吗？'
+    '清除后本机不再保存网盘密码，备份会切回「关闭」。\n' +
+      '网盘上已存的备份不会删除，重新填写密码即可继续使用。\n\n确定清除吗？'
   );
   if (!yes) return;
   await clearWebdavCreds();
@@ -430,26 +368,9 @@ async function clearDavCreds() {
   toast('已清除本机保存的网盘密码');
 }
 
-/* 诊断：5 步逐条列在状态区，用户可以直接截图或复制发过来 */
-async function runDavDiag(auto) {
-  const el = $('#syncStatus');
-  if (!el) return;
-  const dconf = {
-    url: $('#davUrl').value.trim(),
-    username: $('#davUser').value.trim(),
-    password: $('#davPass').value
-  };
-  el.hidden = false;
-  el.textContent = '正在逐项诊断…';
-  const rows = await diagnoseWebdav(dconf, syncConf?.mode);
-  const head = auto ? '同步失败，自动诊断：' : '连接诊断：';
-  el.textContent = [head, ...rows.map((r) => `${r.ok ? '✓' : '✗'} ${r.name}：${r.detail}`)].join('\n');
-  el.hidden = false;
-}
-
 async function setSyncMode(mode) {
   if (!syncConf || mode === syncConf.mode) return;
-  // 还没填过网盘配置：先只切界面，填好「保存并连接」后再真正开同步
+  // 还没填过网盘配置：先只切界面，填好「保存并连接」后再用
   if (mode === 'snapshot' && !syncConf.webdav) {
     syncConf = { ...syncConf, mode };
     await saveSyncConf(syncConf);
@@ -459,57 +380,54 @@ async function setSyncMode(mode) {
   }
   syncConf = { ...syncConf, mode };
   await saveSyncConf(syncConf);
-  const pulled = await initSync();
-  if (pulled) {
-    state.data = await loadData();
-    renderAll();
-    applyTheme();
-    await applyWallpaper();
-  }
-  syncConf = await loadSyncConf();
+  await applySyncMode();
   paintSyncUI();
-  toast(mode === 'snapshot' ? '已开启网盘备份：改动会自动整包上云' : '已关闭同步');
+  toast(mode === 'snapshot' ? '已切换到网盘备份：点「保存到网盘」或「从网盘恢复」' : '已关闭备份');
 }
 
-// 手动「以云端为准」：正常情况自动完成，这个按钮用于立刻强制恢复一次
+/* 从网盘恢复：整包覆盖本机。像 U 盘导入一样，明确告诉用户本机会被替换。 */
 async function pullFromRemote() {
   const yes = window.confirm(
-    '这会用网盘上的备份整包覆盖本机，本机现有的改动会被替换。确定继续吗？'
+    '这会用网盘上的备份完整替换本机数据：分组、书签、待办、日程、订阅、稍后读都会被覆盖。\n' +
+      '本机现在的改动会丢失，且无法撤销。\n\n刚才是用「保存到网盘」存过这份吗？确定继续吗？'
   );
   if (!yes) return;
-  toast('正在从网盘读取快照…');
-  const res = await overwriteLocalFromRemote();
+  toast('正在从网盘读取备份…');
+  const res = await restoreFromCloud();
   if (!res.ok) {
-    if (res.reason === 'off') toast('请先开启同步');
+    if (res.reason === 'off') toast('请先点「保存并连接」配置网盘');
     else if (res.reason === 'empty') toast(davErrText('empty'), 4500);
-    else toast(`覆盖失败：${davErrText(res.reason)}`, 4500);
+    else toast(`恢复失败：${davErrText(res.reason)}`, 4500);
     return;
   }
   state.data = await loadData();
+  state.activeGroupId = state.data.groups[0]?.id ?? null;
   renderAll();
   applyTheme();
   await applyWallpaper();
+  refreshWeather();
   syncConf = await loadSyncConf();
   paintSyncUI();
   toast(`已从网盘恢复 ${res.count} 项数据`);
 }
 
-// 手动「以本地为准」：整包推上云端，云端现有内容会被覆盖
+/* 保存到网盘：整包覆盖云端那份。像 U 盘另存为一样，明确告诉用户云端会被替换。 */
 async function pushFromLocal() {
   const yes = window.confirm(
-    '这会把本机全部内容推上云端，覆盖掉网盘上现有的备份。确定继续吗？'
+    '这会把本机全部数据存到网盘，覆盖掉网盘上原来的备份。\n' +
+      '完成后，在另一台电脑上点「从网盘恢复」就能看到这些数据。\n\n确定继续吗？'
   );
   if (!yes) return;
-  toast('正在上传快照到网盘…');
-  const res = await overwriteRemoteFromLocal();
+  toast('正在保存到网盘…');
+  const res = await backupToCloud();
   if (!res.ok) {
-    if (res.reason === 'off') toast('请先开启同步');
-    else toast(`推送失败：${davErrText(res.reason)}`, 4500);
+    if (res.reason === 'off') toast('请先点「保存并连接」配置网盘');
+    else toast(`保存失败：${davErrText(res.reason)}`, 4500);
     return;
   }
   syncConf = await loadSyncConf();
   paintSyncUI();
-  toast(`已把本机 ${res.count} 项数据推上云端`);
+  toast(`已把本机 ${res.count} 项数据保存到网盘`, 4000);
 }
 
 /* ================= 抽屉开关 ================= */
@@ -681,14 +599,11 @@ export function bindSettings() {
   $$('#syncSeg button').forEach((btn) => {
     btn.addEventListener('click', () => setSyncMode(btn.dataset.val));
   });
-  $('#btnSyncPull')?.addEventListener('click', pullFromRemote);
-  $('#btnSyncPush')?.addEventListener('click', pushFromLocal);
+  $('#btnSyncPull')?.addEventListener('click', pullFromRemote);   // 从网盘恢复
+  $('#btnSyncPush')?.addEventListener('click', pushFromLocal);   // 保存到网盘
   $('#btnDavClear')?.addEventListener('click', clearDavCreds);
-  $('#btnSyncNow')?.addEventListener('click', doSyncNow);
   $('#btnSyncStatus')?.addEventListener('click', refreshSyncStatus);
   $('#btnDavSave')?.addEventListener('click', saveWebdav);
-  $('#btnDavTest')?.addEventListener('click', testDav);
-  $('#btnDavDiag')?.addEventListener('click', () => runDavDiag(false));
 
   $('#btnExport').addEventListener('click', exportData);
   $('#btnImport').addEventListener('click', () => $('#fileImport').click());

@@ -1034,9 +1034,11 @@ export async function loadGroupList() {
 /* ---------- 同步配置：只存本机，永不参与同步 ---------- */
 export async function loadSyncConf() {
   const raw = (await kvGet([SYNC_CONF_KEY]))[SYNC_CONF_KEY];
-  const conf = { mode: 'off', webdav: null, lastSyncAt: 0, deviceId: '', snapGen: 0, ...(raw || {}) };
-  // 1.5.4 起只剩整包快照一种模式。旧配置里的 browser / webdav 一律归 off，
-  // 网盘地址账号密码保留，用户在设置里重新选「网盘备份」即可，不用重新填。
+  const conf = { mode: 'off', webdav: null, lastSyncAt: 0, ...(raw || {}) };
+  // 1.5.5 起是 U 盘式手动备份（保存 / 恢复两个动作），没有自动同步。
+  // 旧配置里的 browser / webdav 一律归 off；网盘地址账号密码保留，
+  // 用户在设置里重新选「网盘备份」即可，不用重新填。
+  // 旧的 deviceId/snapGen 字段留着无害（不再读写），不主动清理以免动到用户配置。
   if (!['off', 'snapshot'].includes(conf.mode)) conf.mode = 'off';
   return conf;
 }

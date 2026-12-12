@@ -1,16 +1,16 @@
-// 同步引擎（1.5.4 起只有一条通道）：网盘整包备份。
+// 同步引擎（1.5.5 起）：U 盘式手动网盘备份。
 //
 // 设计取舍（用户拍板）：
-//   - 网盘是私人存储，不再按「隐私/缓存/本机专属」给数据分权限。
-//     loadUnits() 里的每一条记录全部进快照，稍后读、日历缓存、天气缓存也一样。
-//   - 云端是权威。只要云端 gen 比本机大，就静默整包覆盖，不弹确认、不留撤销。
-//   - 不兼容旧数据：浏览器账号同步、WebDAV 分文件、旧格式迁移全部删除。
-//     旧文件留在网盘上当存档，本插件不再读写。
+//   - 没有自动同步。只有用户点「保存到网盘」「从网盘恢复」时才读写网盘，
+//     其余时间插件完全不碰网络——就像 U 盘：不插、不读写。
+//   - 没有版本号、时间戳判新旧、机器标识、方向判断、冲突提示。
+//     方向由用户自己定（刚在哪台改过，就往哪边搬），机器不用猜。
+//   - 网盘上只有一个 fl-snapshot.json：存整包 records。保存 = 整包覆盖云端；
+//     恢复 = 整包覆盖本机。不做任何合并、不逐条比对。
+//   - 凭据（地址/账号/应用密码）只存本机、明文，一键可清；不进快照、不上云。
 //
-// 云端只有一个文件 fl-snapshot.json：
-//   { app, kind:'snapshot', ver:1, gen:N, savedAt, deviceId, appVer, records }
-// gen 单调递增判新旧（不比两台电脑的时钟）；deviceId 只用于面板显示来源。
-// 本机改动后 2 秒整包 PUT；打开新标签页 / 切回前台 / 点「立即同步」时 GET 一次。
+// 云端文件：{ app, kind:'snapshot', ver:2, savedAt, appVer, records }
+// savedAt 只用于面板显示「这份备份什么时候存的」，不参与任何判断。
 import {
   GROUP_INDEX_KEY,
   GROUP_PREFIX,
@@ -21,31 +21,13 @@ import {
   loadSyncConf,
   saveSyncConf
 } from './store.js';
-import { toast } from './utils.js';
 
 const SNAP_FILE = 'fl-snapshot.json';
-const PUSH_DEBOUNCE = 2000;
-const PULL_THROTTLE = 10 * 60 * 1000;
 const encoder = new TextEncoder();
 
 let conf = { mode: 'off' };
 let remoteListener = null;
-let pushTimer = null;
-let pendingPush = false;
-let roundPromise = null;
-let lastSnapOffer = null;
-let lastPullAt = 0;
 export let lastDavCheck = null;
-
-/* 壁纸按自己的 wallpaperAt 比新旧（老版本的 wallpaper-revert 测试还在用）。 */
-export function keepNewerWallpaper(remoteV, localV) {
-  const lw = localV?.wallpaper;
-  const rw = remoteV?.wallpaper;
-  if (!lw || !rw) return remoteV;
-  return (Number(lw.wallpaperAt) || 0) > (Number(rw.wallpaperAt) || 0)
-    ? { ...remoteV, wallpaper: lw }
-    : remoteV;
-}
 
 function appVersion() {
   try {
@@ -56,39 +38,26 @@ function appVersion() {
   }
 }
 
-export function isSyncAvailable() { return false; }
 export function onSyncRemote(fn) { remoteListener = fn; }
-export function isManual() { return false; }
 export async function reloadSyncConf() { conf = await loadSyncConf(); return conf; }
+export function isSyncAvailable() { return false; }
+export function isManual() { return true; }
 
-/* ---------- 生命周期 ---------- */
+/* ---------- 生命周期：只加载配置 + 挂本机多窗口监听，不碰网盘 ---------- */
 export async function initSync() {
   conf = await loadSyncConf();
-  if (!conf.deviceId) {
-    conf.deviceId = 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-    await saveSyncConf(conf);
-  }
   unwatchLocal();
   watchLocal();
-  if (conf.mode !== 'snapshot') return false;
-  try {
-    const r = await snapshotRound();
-    return !!r.pulled;
-  } catch (err) {
-    console.warn('snapshot sync failed', err);
-    toast('云端备份检查失败，请检查网络或稍后在设置里重试');
-    return false;
-  }
+  return false; // 不再启动时拉取
 }
 
 export async function applySyncMode() {
   conf = await loadSyncConf();
-  clearTimeout(pushTimer);
   unwatchLocal();
   watchLocal();
 }
 
-/* 本机别的窗口改了数据：重渲染一次（同步键的写入者自己也会收到，靠内容比对过滤） */
+/* 本机另一个窗口改了数据：重渲染一次。多窗口一致性，与网盘无关。 */
 function onLocalChange(changes, area) {
   if (area !== 'local') return;
   if (externalLocalKeys(changes).length && remoteListener) remoteListener();
@@ -106,24 +75,6 @@ if (typeof document !== 'undefined') {
   document.addEventListener('fl:store-conflict', () => {
     if (remoteListener) remoteListener();
   });
-}
-
-/* ---------- 变更入队 ---------- */
-export function notifyChanged(changedUnits = []) {
-  if (conf.mode !== 'snapshot' || !changedUnits.length) return;
-  pendingPush = true;
-  clearTimeout(pushTimer);
-  pushTimer = setTimeout(() => { pushPending(); }, PUSH_DEBOUNCE);
-}
-
-async function pushPending() {
-  if (!pendingPush) return;
-  pendingPush = false;
-  const r = await snapshotPush(false);
-  if (!r.ok && !['auth', 'forbidden', 'nocred', 'badurl', 'redirect', 'html', 'newercloud'].includes(r.reason)) {
-    pendingPush = true;
-    pushTimer = setTimeout(() => { pushPending(); }, PUSH_DEBOUNCE * 4);
-  }
 }
 
 /* ---------- WebDAV 请求层 ---------- */
@@ -184,7 +135,7 @@ function classify(res) {
 
 const isSnapshotFile = (j) =>
   !!j && j.app === 'firstlight' && j.kind === 'snapshot' &&
-  typeof j.records === 'object' && Number.isFinite(j.gen);
+  typeof j.records === 'object' && Number.isFinite(j.savedAt);
 
 async function davGetJson(dconf, name, validate, opt = {}) {
   const base = davUrl(dconf);
@@ -266,13 +217,13 @@ async function davProbe(dconf) {
   }
 }
 
-/* ---------- 整包快照 ---------- */
+/* ---------- 整包快照：保存 / 恢复 ---------- */
 const davGetSnapshot = (dconf, opt = {}) => davGetJson(dconf, SNAP_FILE, isSnapshotFile, opt);
 
 async function snapshotRecords() {
   const units = await loadUnits();
   const out = {};
-  // 全部记录一视同仁：不再有LOCAL_ONLY白名单，天气城市、稍后读、日历缓存都在里面。
+  // 全部记录一视同仁：稍后读、日历缓存、天气缓存都进快照，没有本机专属白名单。
   for (const [k, rec] of Object.entries(units)) if (rec?.v != null) out[k] = rec;
   return out;
 }
@@ -280,6 +231,7 @@ async function snapshotRecords() {
 async function applySnapshot(snap) {
   const records = snap.records || {};
   const before = await loadUnits();
+  // 全量语义：云端没有、本机多出来的键要删掉，否则「另一台删掉的收藏」在本机会复活。
   await removeUnits(Object.keys(before).filter((k) => !(k in records)));
   let count = 0;
   for (const [k, rec] of Object.entries(records)) {
@@ -287,96 +239,37 @@ async function applySnapshot(snap) {
     await saveUnit(k, rec);
     count += 1;
   }
-  conf.snapGen = snap.gen;
   conf.lastSyncAt = Date.now();
-  lastSnapOffer = null;
   await saveSyncConf(conf);
   if (remoteListener) remoteListener();
-  return { ok: true, count, pulled: true };
+  return { ok: true, count };
 }
 
-async function snapshotPush(force = false) {
+/* 保存到网盘：整包上传，覆盖云端那份。不读、不比对、不判新旧。 */
+export async function backupToCloud() {
+  resetDavCooldown();
+  if (conf.mode !== 'snapshot') return { ok: false, reason: 'off' };
   const dconf = conf.webdav || {};
-  const remote = await davGetSnapshot(dconf, { force: true });
-  if (remote.error) return { ok: false, reason: remote.error };
-  /* 云端比本机新，说明另一台刚写过。默认让云端赢：先覆盖本机，放弃这次上传。
-     只有「用本机覆盖云端」按钮（force）才逆着来。 */
-  if (!force && remote.data && remote.data.gen > (conf.snapGen || 0)) {
-    return applySnapshot(remote.data);
-  }
-  const gen = (remote.data?.gen || 0) + 1;
   const records = await snapshotRecords();
-  const now = Date.now();
+  const savedAt = Date.now();
   const put = await davPut(dconf, {
-    app: 'firstlight', kind: 'snapshot', ver: 1, gen,
-    savedAt: now, deviceId: conf.deviceId || '', appVer: appVersion(), records
+    app: 'firstlight', kind: 'snapshot', ver: 2,
+    savedAt, appVer: appVersion(), records
   });
   if (put.error) return { ok: false, reason: put.error };
-  conf.snapGen = gen;
-  conf.lastSyncAt = now;
-  lastSnapOffer = null;
+  conf.lastSyncAt = savedAt;
   await saveSyncConf(conf);
-  return { ok: true, count: Object.keys(records).length, force };
+  return { ok: true, count: Object.keys(records).length, savedAt };
 }
 
-async function snapshotRound() {
-  const dconf = conf.webdav || {};
-  if (!hasCred(dconf)) return { ok: false, reason: 'nocred' };
-  const remote = await davGetSnapshot(dconf, { force: true });
-  if (remote.error) return { ok: false, reason: remote.error };
-  if (!remote.data || !(remote.data.gen > (conf.snapGen || 0))) {
-    if (!remote.data) {
-      const pushed = await snapshotPush(true);
-      return { ok: pushed.ok, pulled: false, reason: pushed.reason };
-    }
-    return { ok: true, pulled: false };
-  }
-  // 云端是权威：不弹窗，整包覆盖。
-  return applySnapshot(remote.data);
-}
-
-/* ---------- 对外入口 ---------- */
-export async function backgroundPull() {
-  if (conf.mode !== 'snapshot') return { ok: false, reason: 'off' };
-  if (Date.now() - lastPullAt < PULL_THROTTLE) return { ok: true, skipped: true };
-  lastPullAt = Date.now();
-  return snapshotRound();
-}
-
-export async function syncNow() {
-  if (conf.mode !== 'snapshot') return { ok: false, reason: 'off' };
+/* 从网盘恢复：整包下载，覆盖本机。不判新旧、不弹窗（确认在 UI 层做）。 */
+export async function restoreFromCloud() {
   resetDavCooldown();
-  if (roundPromise) return roundPromise;
-  roundPromise = (async () => {
-    // 永远先拉后推：新装机、另一台电脑、手动点按钮，走的都是这一条路。
-    const hadPending = pendingPush;
-    pendingPush = false;
-    clearTimeout(pushTimer);
-    const pulled = await snapshotRound();
-    if (!pulled.ok) return pulled;
-    // 刚才已经按云端覆盖过了，本机就是云端那份，不必再推一遍。
-    if (pulled.pulled) return pulled;
-    if (hadPending) {
-      const pushed = await snapshotPush(false);
-      if (!pushed.ok) return pushed;
-      return { ok: true, pulled: false, count: pushed.count };
-    }
-    return pulled;
-  })().finally(() => { roundPromise = null; });
-  return roundPromise;
-}
-
-export async function overwriteLocalFromRemote() {
   if (conf.mode !== 'snapshot') return { ok: false, reason: 'off' };
   const snap = await davGetSnapshot(conf.webdav || {}, { force: true });
-  if (snap.error) return { ok: false, count: 0, reason: snap.error };
-  if (!snap.data) return { ok: false, count: 0, reason: 'empty' };
+  if (snap.error) return { ok: false, reason: snap.error };
+  if (!snap.data) return { ok: false, reason: 'empty' };
   return applySnapshot(snap.data);
-}
-
-export async function overwriteRemoteFromLocal() {
-  if (conf.mode !== 'snapshot') return { ok: false, reason: 'off' };
-  return snapshotPush(true);
 }
 
 /* ---------- 连接测试 / 诊断 ---------- */
@@ -413,14 +306,14 @@ export function davErrText(reason) {
     badurl: '地址不合法（要以 http(s):// 开头，且指向一个目录）',
     nocred: '还没填账号密码（或填了没保存）',
     auth: '账号或密码被拒（坚果云要用应用密码，不是登录密码；用户名填注册邮箱）',
-    authcool: '上次认证失败，已暂停自动同步 10 分钟；改好账号密码后点「测试连接」',
+    authcool: '上次认证失败，已暂停 10 分钟；改好账号密码后再点一次',
     redirect: '这个地址被重定向了（多半漏了 /dav，或指向了网页版首页）',
     html: '这个地址返回的是网页，不是 WebDAV 目录（检查地址结尾）',
     format: '服务器上的文件不是本插件的快照（可能是别的文件同名）',
     network: '连不上服务器（检查地址、网络或防火墙）',
     timeout: '连接超时',
-    off: '同步未开启',
-    empty: '云端还没有备份（先点「保存并连接」把本机数据推一份上去）',
+    off: '备份未开启',
+    empty: '云端还没有备份（先点「保存到网盘」把本机数据存一份上去）',
     error: '操作没有完成，请稍后重试'
   };
   if (map[reason]) return map[reason];
@@ -465,8 +358,8 @@ export async function diagnoseWebdav(dconf) {
   const s = await davGetSnapshot(dconf, { force: true });
   if (s.error) add('④ 读云端备份', false, davErrText(s.error));
   else add('④ 读云端备份', true, s.data
-    ? `快照 OK · gen ${s.data.gen} · ${Object.keys(s.data.records || {}).length} 条记录 · ${new Date(s.data.savedAt || 0).toLocaleString()}`
-    : '404 · 云端还没有备份（首次同步正常）');
+    ? `快照 OK · ${Object.keys(s.data.records || {}).length} 条记录 · ${new Date(s.data.savedAt || 0).toLocaleString()}`
+    : '404 · 云端还没有备份（首次保存正常）');
   const w = await davProbe(dconf);
   add('⑤ 写探针 PUT+DELETE', w.ok, w.ok ? '可写，探针文件已删除' : davErrText(w.error));
   return rows;
@@ -499,18 +392,13 @@ export async function getSyncStatus() {
   return {
     mode: 'snapshot',
     active: conf.mode === 'snapshot',
-    autoSync: true,
     url: dconf.url || '',
-    deviceId: conf.deviceId || '',
     lastSyncAt: conf.lastSyncAt || 0,
     local: summarizeUnits(units),
     localCity: units['monk.settings.v1']?.v?.weatherCity || '',
     remote: snap.data ? summarizeUnits(snap.data.records) : null,
     remoteSavedAt: snap.data?.savedAt || 0,
-    remoteDeviceId: snap.data?.deviceId || '',
-    remoteGen: snap.data?.gen || 0,
     remoteCity: snap.data ? (snap.data.records?.['monk.settings.v1']?.v?.weatherCity || '') : null,
-    myGen: conf.snapGen || 0,
     error: snap.error || ''
   };
 }

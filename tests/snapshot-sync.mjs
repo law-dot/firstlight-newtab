@@ -1,8 +1,15 @@
-/* 网盘快照同步端到端（1.5.4：只剩整包覆盖一条通道）
+/* U 盘式手动网盘备份端到端（1.5.5）
    跑法：node tests/snapshot-sync.mjs
-   覆盖：首次推送 / 云端新代际静默覆盖 / 删除传播 / 本机改动推送 /
-         全量记录（含稍后读、日历缓存）/ 同代幂等 / 两个手动覆盖入口 / 状态面板。 */
+   覆盖：保存到网盘 = 整包覆盖云端 / 从网盘恢复 = 整包覆盖本机 /
+         删除传播 / 全量记录（含稍后读、日历缓存）/ 同内容幂等无害 /
+         无自动推送（本机改动不碰网盘）/ 无凭据拒绝 / 空云端恢复报错 / 状态面板。 */
 import assert from 'node:assert/strict';
+
+const results = [];
+const ok = (name, cond, extra = '') => {
+  results.push(!!cond);
+  console.log(`${cond ? '  ✓' : '  ✗'} ${name}${extra ? `  ${extra}` : ''}`);
+};
 
 const el = () => ({
   textContent: '', id: '', className: '',
@@ -11,41 +18,34 @@ const el = () => ({
   querySelector: () => null, querySelectorAll: () => []
 });
 globalThis.document = {
-  body: el(), documentElement: { dataset: {} },
-  getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
-  createElement: () => el(), addEventListener() {}, hidden: false
+  addEventListener() {},
+  activeElement: null,
+  getElementById: () => el()
 };
-let confirms = 0;
-globalThis.window = { confirm: () => { confirms++; return true; } };
-
-const mem = { local: {}, sync: {} };
-function area(name) {
-  return {
-    get(keys, cb) {
-      const out = {};
-      const list = keys == null ? Object.keys(mem[name]) : (Array.isArray(keys) ? keys : [keys]);
-      for (const k of list) if (k in mem[name]) out[k] = mem[name][k];
-      if (cb) cb(out);
-      return Promise.resolve(out);
-    },
-    set(obj, cb) { Object.assign(mem[name], obj); if (cb) cb(); return Promise.resolve(); },
-    remove(keys, cb) {
-      for (const k of (Array.isArray(keys) ? keys : [keys])) delete mem[name][k];
-      if (cb) cb(); return Promise.resolve();
-    },
-    clear(cb) { mem[name] = {}; if (cb) cb(); return Promise.resolve(); },
-    getBytesInUse() { return Promise.resolve(0); }
-  };
-}
 globalThis.chrome = {
-  runtime: { id: 'test', getManifest: () => ({ version: '1.5.4' }), getURL: (p) => p },
+  runtime: { id: 'test', getManifest: () => ({ version: '1.5.5' }), getURL: (p) => p },
   storage: {
-    local: area('local'), sync: area('sync'),
+    local: {
+      get(k, cb) {
+        const out = {};
+        const list = k == null ? Object.keys(mem) : (Array.isArray(k) ? k : [k]);
+        for (const x of list) if (x in mem) out[x] = mem[x];
+        if (cb) cb(out);
+        return Promise.resolve(out);
+      },
+      set(o, cb) { Object.assign(mem, o); if (cb) cb(); return Promise.resolve(); },
+      remove(k, cb) {
+        for (const x of (Array.isArray(k) ? k : [k])) delete mem[x];
+        if (cb) cb(); return Promise.resolve();
+      },
+      getBytesInUse() { return Promise.resolve(0); }
+    },
     onChanged: { addListener() {}, removeListener() {} }
   }
 };
-globalThis.__FIRSTLIGHT_VERSION__ = '1.5.4';
+globalThis.__FIRSTLIGHT_VERSION__ = '1.5.5';
 
+const mem = {};
 const dav = {};
 function resp(status, text = '', ct = 'application/json') {
   return {
@@ -67,102 +67,103 @@ globalThis.fetch = async (url, init = {}) => {
 const store = await import('../js/core/store.js');
 const sync = await import('../js/core/sync.js');
 const DCONF = { url: 'https://dav.test/fl/', username: 'u@x.com', password: 'pw' };
-const snapName = 'fl-snapshot.json';
-const readSnap = () => JSON.parse(dav[snapName]);
-
-let pass = 0, fail = 0;
-function ok(name, cond, extra = '') {
-  if (cond) { pass++; console.log(`  ✓ ${name}`); }
-  else { fail++; console.log(`  ✗ ${name} ${extra}`); }
-}
+const SNAP = 'fl-snapshot.json';
+const readSnap = () => JSON.parse(dav[SNAP]);
 
 let conf = await store.loadSyncConf();
-conf = { ...conf, mode: 'snapshot', deviceId: 'devA', snapGen: 0, webdav: DCONF };
+conf = { ...conf, mode: 'snapshot', webdav: DCONF };
 await store.saveSyncConf(conf);
 await sync.reloadSyncConf();
 
-console.log('[1] 首次同步：本机整包推上云');
+console.log('[1] 保存到网盘：本机整包写上去，不生成版本号、不带机器标识');
 const d1 = store.normalize(null);
 d1.settings.weatherCity = '北京';
 d1.groups[0].sites = [{ id: 's1', title: 'A站', url: 'https://a.com' }];
 await store.saveData(d1);
-let r = await sync.initSync();
-ok('云端出现快照', snapName in dav);
+let r = await sync.backupToCloud();
+ok('保存成功', r.ok, JSON.stringify(r));
+ok('云端出现快照', SNAP in dav);
 const s1 = readSnap();
-ok('gen=1 且记录非空', s1.gen === 1 && Object.keys(s1.records).length >= 9, `gen=${s1.gen}`);
+ok('快照有 savedAt（仅展示用）', Number.isFinite(s1.savedAt));
+ok('没有 gen / deviceId 判据字段', s1.gen === undefined && s1.deviceId === undefined);
+ok('ver=2', s1.ver === 2);
 ok('城市进快照', s1.records['monk.settings.v1'].v.weatherCity === '北京');
+ok('记录非空', Object.keys(s1.records).length >= 9);
 
-console.log('[2] 本机改动后整包推送，gen 递增');
+console.log('[2] 本机改动不自动碰网盘（U 盘：不点就不读写）');
+const beforePut = dav[SNAP];
 const d2 = await store.loadData();
 d2.groups[0].sites.push({ id: 's2', title: 'B站', url: 'https://b.com' });
 await store.saveData(d2);
-await sync.notifyChanged(['monk.groupidx.v1']);
-r = await sync.syncNow();
+await new Promise((res) => setTimeout(res, 300));
+ok('本机有改动，云端快照一字未变', dav[SNAP] === beforePut);
+ok('本机 B站 确实写进了本地', JSON.stringify(await store.loadData()).includes('B站'));
+
+console.log('[3] 再点保存：整包覆盖云端，仍是同一套结构');
+r = await sync.backupToCloud();
 const s2 = readSnap();
-ok('gen 增到 2', s2.gen === 2, `gen=${s2.gen}`);
+ok('保存成功', r.ok);
 ok('新站点进云端', JSON.stringify(s2).includes('B站'));
 ok('城市仍在', s2.records['monk.settings.v1'].v.weatherCity === '北京');
+ok('依然没有 gen', s2.gen === undefined);
 
-console.log('[3] 另一台设备写了新代际 → 静默整包覆盖，不弹窗');
-const ghost = JSON.parse(JSON.stringify(s2));
-ghost.gen = 3;
-ghost.deviceId = 'devB';
-ghost.savedAt = Date.now() + 5000;
-ghost.records['monk.settings.v1'].v.weatherCity = '上海';
-const gGroup = Object.keys(ghost.records).find((k) => k.startsWith('monk.group.'));
-ghost.records[gGroup].v.sites = ghost.records[gGroup].v.sites.filter((x) => x.id !== 's2');
-dav[snapName] = JSON.stringify(ghost);
-confirms = 0;
-r = await sync.syncNow();
-ok('覆盖成功', r.ok && r.pulled, JSON.stringify(r));
-ok('没有弹确认框', confirms === 0, `confirm=${confirms}`);
-const local3 = await store.loadData();
-ok('城市变成上海', local3.settings.weatherCity === '上海');
-ok('B站被删除（删除传播）', !JSON.stringify(local3.groups).includes('B站'));
-ok('A站仍在', JSON.stringify(local3.groups).includes('A站'));
-ok('云端 gen 已对齐', (await store.loadSyncConf()).snapGen === 3);
+console.log('[4] 从网盘恢复：整包覆盖本机（另一台改过的数据全盘接收）');
+const cloud = JSON.parse(JSON.stringify(s2));
+cloud.records['monk.settings.v1'].v.weatherCity = '上海';
+const gGroup = Object.keys(cloud.records).find((k) => k.startsWith('monk.group.'));
+cloud.records[gGroup].v.sites = [{ id: 's9', title: '办公室站点', url: 'https://o.com' }];
+dav[SNAP] = JSON.stringify(cloud);
+r = await sync.restoreFromCloud();
+ok('恢复成功', r.ok, JSON.stringify(r));
+const d3 = await store.loadData();
+ok('城市被云端覆盖', d3.settings.weatherCity === '上海');
+ok('本机站点被云端整包替换', d3.groups.some((g) => g.sites?.some((s) => s.id === 's9')));
+ok('本机原有的 B站 已消失（删除也传播）', !JSON.stringify(d3).includes('B站'));
 
-console.log('[4] 全量数据：稍后读与日历缓存也进快照');
-const d4 = await store.loadData();
-d4.reading = [{ id: 'r1', url: 'https://read.com', title: '稍后读', host: 'read.com', addedAt: Date.now() }];
-d4.calfeeds = { c1: { items: [{ date: '2026-12-12', text: '开会' }], lastSync: Date.now() } };
-await store.saveData(d4);
-await sync.notifyChanged(['monk.reading.v1', 'monk.calfeeds.v1']);
-r = await sync.syncNow();
-const s4 = readSnap();
-ok('稍后读进快照', !!s4.records['monk.reading.v1']);
-ok('日历缓存进快照', !!s4.records['monk.calfeeds.v1']);
+console.log('[5] 恢复时本机多出来的记录会被清掉（删除传播）');
+await store.saveUnit('monk.reading.v1', { v: [{ id: 'r1', title: '稍后读' }], updatedAt: Date.now() });
+ok('恢复前本机有稍后读', !!(await store.loadUnits())['monk.reading.v1']);
+// 从云端快照里删掉这个 key，模拟「另一台把稍后读清空到没有这个键」
+const withoutReading = JSON.parse(dav[SNAP]);
+delete withoutReading.records['monk.reading.v1'];
+dav[SNAP] = JSON.stringify(withoutReading);
+await sync.restoreFromCloud();
+ok('云端没有的稍后读被清掉', !(await store.loadUnits())['monk.reading.v1']);
 
-console.log('[5] 云端更新 + 本机有待推改动：云端赢，不被本地冲掉');
-const newer = JSON.parse(JSON.stringify(s4));
-newer.gen = 5;
-newer.deviceId = 'devB';
-newer.records['monk.settings.v1'].v.weatherCity = '广州';
-dav[snapName] = JSON.stringify(newer);
-const d5 = await store.loadData();
-d5.settings.engine = 'google';
-await store.saveData(d5);
-await sync.notifyChanged(['monk.settings.v1']);
-r = await sync.syncNow();
-const local5 = await store.loadData();
-ok('城市按云端变成广州', local5.settings.weatherCity === '广州');
-ok('云端 gen 未被本地冲掉', readSnap().gen === 5, `gen=${readSnap().gen}`);
+console.log('[6] 全量记录进快照：稍后读、日历缓存也一样');
+await store.saveUnit('monk.reading.v1', { v: [{ id: 'r2', title: '第二篇' }], updatedAt: Date.now() });
+await store.saveUnit('monk.calfeeds.v1', { v: [{ title: '订阅日历' }], updatedAt: Date.now() });
+await sync.backupToCloud();
+const s6 = readSnap();
+ok('稍后读进快照', !!s6.records['monk.reading.v1']);
+ok('日历缓存进快照', !!s6.records['monk.calfeeds.v1']);
 
-console.log('[6] 同代重复同步不重载、不弹窗');
-const before6 = JSON.stringify(await store.loadData());
-confirms = 0;
-r = await sync.syncNow();
-ok('没有弹窗', confirms === 0);
-ok('本机不变', JSON.stringify(await store.loadData()) === before6);
+console.log('[7] 同内容反复保存：快照内容等价，不会越滚越大');
+dav[SNAP] = JSON.stringify(s6);
+await sync.backupToCloud();
+const s7 = readSnap();
+ok('记录数不增长', Object.keys(s7.records).length === Object.keys(s6.records).length);
 
-console.log('[7] 两个手动覆盖入口与状态面板');
+console.log('[8] 无凭据 / 空云端的错误处理');
+const savedWebdav = conf.webdav;
+await store.saveSyncConf({ ...conf, webdav: { url: savedWebdav.url, username: '', password: '' } });
+await sync.reloadSyncConf();
+r = await sync.backupToCloud();
+ok('无凭据保存被拒', !r.ok && r.reason === 'nocred', JSON.stringify(r));
+await store.saveSyncConf({ ...conf, webdav: savedWebdav });
+await sync.reloadSyncConf();
+delete dav[SNAP];
+r = await sync.restoreFromCloud();
+ok('云端空时恢复报 empty', !r.ok && r.reason === 'empty', JSON.stringify(r));
+
+console.log('[9] 状态面板：显示本机与云端两份现状，不判谁新');
+dav[SNAP] = JSON.stringify(s6);
 const st = await sync.getSyncStatus();
-ok('状态面板带城市', st.localCity === '广州' && st.remoteCity === '广州', `${st.localCity}/${st.remoteCity}`);
-r = await sync.overwriteLocalFromRemote();
-ok('从云端覆盖成功', r.ok);
-r = await sync.overwriteRemoteFromLocal();
-ok('从本机覆盖成功', r.ok);
-ok('gen 递增', readSnap().gen === 6, `gen=${readSnap().gen}`);
+ok('本机记录数已给出', st.local.records > 0);
+ok('云端记录数已给出', st.remote && st.remote.records > 0);
+ok('云端备份时间已给出', Number.isFinite(st.remoteSavedAt));
+ok('不再输出 gen / deviceId', st.remoteGen === undefined && st.myGen === undefined && st.remoteDeviceId === undefined);
 
-console.log(`\n结果：${pass}/${pass + fail} 通过`);
-process.exit(fail ? 1 : 0);
+const pass = results.filter(Boolean).length;
+console.log(`\n结果：${pass}/${results.length} 通过`);
+assert.equal(pass, results.length, '有用例未通过');
