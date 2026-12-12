@@ -1,37 +1,23 @@
 // 数据持久化：扩展内用 chrome.storage.local，普通网页预览时退回 localStorage
-// v1.4.2 起按分段存储：settings/groups/todos/dock/events 各一条记录、各带 updatedAt，
-// 为将来接入同步（chrome.storage.sync / WebDAV）预留数据通路。
-const LEGACY_KEY = 'monk.data.v1'; // v1.4.1 及之前的单 blob，首次启动自动迁移
+// 数据字段 / 存储键 / 快照边界定义在 js/core/schema.js（DATA.md 的可执行版本），
+// 本文件只负责读写、迁移与落盘，不再重复写一份字段清单。
+import {
+  SECTIONS, SIMPLE_SECTIONS, GROUP_INDEX_KEY, GROUP_PREFIX, SITE_TOMBS_KEY,
+  LEGACY_DATA_KEY as LEGACY_KEY, LEGACY_GROUPS_KEY, MIGRATE_BACKUP_KEY,
+  sectionKey, groupKey, idFromGroupKey, isEngineKey,
+  settingsDefaults, normalizeSettings
+} from './schema.js';
+
+export {
+  SECTIONS, SIMPLE_SECTIONS, GROUP_INDEX_KEY, GROUP_PREFIX, SITE_TOMBS_KEY
+};
+
 const DB_NAME = 'monk';
 const DB_STORE = 'files';
-
-// 逻辑段：数据模型层的划分，内存里仍是 data.settings / data.groups / ...
-export const SECTIONS = ['settings', 'groups', 'todos', 'dock', 'events', 'feeds', 'calfeeds', 'reading', 'stats'];
-// 「一段一条记录」的简单段。groups 例外：它按分组拆成多条记录，见下
-// feeds = 订阅的「配置」（地址/名称/颜色），calfeeds = 订阅的「内容」。
-//   两者分开保留：1.5.4 起整包快照会把两段都带上云，不再有 8KB 上限；
-//   但分段的形状不动，避免动到数据模型。
-export const SIMPLE_SECTIONS = ['settings', 'todos', 'dock', 'events', 'feeds', 'calfeeds', 'reading', 'stats'];
-
-const sectionKey = (s) => `monk.${s}.v1`;
 const SYNC_CONF_KEY = 'monk.syncconf.v1'; // 同步配置只存本机，永不参与同步
 
-/* ---------- 分组分片 ----------
-   1.1.0.1 及之前：全部分组挤在 monk.groups.v1 一条记录里。
-   一个站点约 138 字节，约 49 个站点就撞上 storage.sync 的 8KB 单项上限，
-   一超限就是六个分组一起不同步，用户还看不出原因。现在按分组拆记录：
-     monk.groupidx.v1    分组 id 的有序列表（成员与顺序的权威来源）
-     monk.group.<id>.v1  单条分组 { id, name, sites }
-   删除分组 = 从索引里去掉 id + 删掉那条记录。 */
-export const GROUP_INDEX_KEY = 'monk.groupidx.v1';
-export const GROUP_PREFIX = 'monk.group.';
-const groupKey = (id) => `${GROUP_PREFIX}${id}.v1`;
-// 卡片墓碑：{ siteId: 删除时间 }。独立一条记录，不塞进分组 ——
-// 塞进去会被整组 LWW 覆盖冲掉，删掉的卡就复活了（1.3.8）。
-export const SITE_TOMBS_KEY = 'monk.sitetombs.v1';
-const idFromGroupKey = (k) => k.slice(GROUP_PREFIX.length).replace(/\.v1$/, '');
-const LEGACY_GROUPS_KEY = 'monk.groups.v1'; // 迁移前的旧记录，迁完即删
-const MIGRATE_BACKUP_KEY = 'monk.migrate.backup.v1'; // 迁移前的原始备份，方便人工回捞
+/* 分组分片：monk.groupidx.v1 存 id 有序列表，monk.group.<id>.v1 存单条分组。
+   删除分组 = 索引去掉 id + 删那条记录。卡片墓碑独立一条，不塞进分组。 */
 
 const hasExt = typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local;
 
@@ -69,55 +55,7 @@ export function makeDefault() {
         ]
       }
     ],
-    settings: {
-      engine: 'baidu',
-      customEngine: '',
-      theme: 'auto',
-      accent: '',   // 界面强调色，'' = 用默认紫 #7c6cf6；设置里可换预设或自定义
-      // blur：壁纸模糊半径（px）。1.2.3 起取代旧的 dim（整层压暗/压亮的遮罩），
-      // 遮罩退成一层固定的极轻底色，见 css 里 .bg-dim
-      wallpaper: { type: 'online', value: '', blur: 12 },
-      onlineMode: 'daily',
-      onlineInterval: 30,
-      onlineSource: 'auto',
-      // 在线壁纸的题材：nature = 只要自然风光（默认），any = 不限。
-      // Bing 每日图没有题材参数，只能在返回的文案上分类，规则见 wallpaper.js
-      wallpaperScene: 'nature',
-      customWallpaperUrl: '',
-      weatherCity: '',              // 留空 = 不取天气（1.2.0 起不再按 IP 自动定位）
-      weatherSource: 'open-meteo',  // wttr | open-meteo | custom
-      customWeatherUrl: '',         // 用户填的自定义 URL（支持 {city} 占位）
-      weather: null,
-      noCityHint: false,            // 「城市留空所以没天气」的提示是否已弹过
-      idleMinutes: 10,
-      idleTicker: true,
-      // 默认常驻播放：新用户装上就能看到动效，不用等 10 分钟待机也不用进设置（1.1.0.6）
-      fxMode: 'always',
-      todoMode: 'fab',
-      edgeSettings: true,
-      sideCollapsed: true,
-      dockMode: 'auto',
-      dockBlocked: [],
-      showOnboarding: true,
-      // 走完（或跳过）动画引导时记一笔当时的版本号；空 = 还没看过。
-      // 留版本号而不是 true：将来大改版可以按版本重新引导一次。
-      onboardedV: '',
-      hotkeys: {},
-      siteMode: 'detail',
-      viewMode: 'standard', // 标准 / 极简：极简只隐藏收藏卡片区 #grid
-      descPromptOff: false, // 用户在卡片区关掉「自动填写简介」的入口后不再打扰
-      showImportCta: true,   // 卡片区显示「导入收藏夹」入口，导入过一次就收起
-      importNoteDone: false, // 首启动那条「这些是示例网站」的提示条，点过「先用示例」就不再弹
-      layout: 'standard',
-      pomodoro: {
-        work: 25,
-        shortBreak: 5,
-        longBreak: 15,
-        longBreakEvery: 4,
-        autoNext: true,
-        soundOn: true
-      }
-    },
+    settings: settingsDefaults(), // 字段与默认值只写在 schema.js 一处
     todos: [],
     dock: [],
     events: [],
@@ -254,52 +192,8 @@ export function normalize(raw) {
         .map((t) => ({ id: t.id || uid(), text: String(t.text), done: !!t.done, date: String(t.date || '') }))
     : [];
 
-  const settings = { ...base.settings, ...(raw.settings || {}) };
-  // 兼容旧版：showTodo 开关 → todoMode 三态
-  if (!['fab', 'docked', 'hidden'].includes(settings.todoMode)) {
-    settings.todoMode = settings.showTodo === false ? 'hidden' : 'fab';
-  }
-  delete settings.showTodo;
-  const wallpaper = { ...base.settings.wallpaper, ...(settings.wallpaper || {}) };
-  // 兼容旧版：Bing 壁纸改名为「在线壁纸」
-  if (wallpaper.type === 'bing') {
-    wallpaper.type = 'online';
-    wallpaper.online = wallpaper.bing;
-    delete wallpaper.bing;
-  }
-  settings.wallpaper = wallpaper;
-  // 1.2.3：dim（整层压暗/压亮）退役 → blur（壁纸模糊）。
-  // 旧用户的 dim 直接丢弃：遮罩现在固定 12%，模糊给默认值，读起来不会突然变成一张全锐利的壁纸。
-  if (raw.settings?.wallpaper?.blur == null) wallpaper.blur = 12;
-  const blurNum = Number(wallpaper.blur);
-  wallpaper.blur = Number.isFinite(blurNum) ? Math.min(40, Math.max(0, Math.round(blurNum))) : 12;
-  delete wallpaper.dim;
-  if (!['auto', 'bing', 'custom'].includes(settings.onlineSource)) settings.onlineSource = 'auto';
-  if (!['nature', 'any'].includes(settings.wallpaperScene)) settings.wallpaperScene = 'nature';
-  if (!['daily', 'rotate', 'interval'].includes(settings.onlineMode)) settings.onlineMode = 'daily';
-  settings.onlineInterval = [10, 30, 60].includes(Number(settings.onlineInterval)) ? Number(settings.onlineInterval) : 30;
-  // Dock 三态：智能(自动收录 Top5) / 手动 / 关闭；旧版 'on' 迁移为手动
-  if (settings.dockMode === 'on') settings.dockMode = 'manual';
-  if (!['auto', 'manual', 'off'].includes(settings.dockMode)) settings.dockMode = 'auto';
-  settings.dockBlocked = Array.isArray(settings.dockBlocked)
-    ? settings.dockBlocked.map(String).slice(0, 200)
-    : [];
-  // 详情模式是默认：图标 + 标题 + 一句简介，忘掉名字也认得出是哪个网站。
-  // 旧的 'minimal' 一并归到 detail——简洁模式已在 v1.1 砍掉。
-  if (!['standard', 'detail'].includes(settings.siteMode)) settings.siteMode = 'detail';
-  if (!['standard', 'minimal'].includes(settings.viewMode)) settings.viewMode = 'standard';
-  if (!['compact', 'standard', 'comfortable'].includes(settings.layout)) settings.layout = 'standard';
-
-  // pomodoro：补默认值 + 范围约束
-  const defPom = base.settings.pomodoro;
-  const pom = { ...defPom, ...(settings.pomodoro || {}) };
-  pom.work = clamp(pom.work, 1, 180);
-  pom.shortBreak = clamp(pom.shortBreak, 1, 60);
-  pom.longBreak = clamp(pom.longBreak, 1, 60);
-  pom.longBreakEvery = clamp(pom.longBreakEvery, 1, 12);
-  pom.autoNext = !!pom.autoNext;
-  pom.soundOn = !!pom.soundOn;
-  settings.pomodoro = pom;
+  // settings 段整体交给 schema 校验：默认值、枚举、范围、旧版字段迁移都在那里
+  const settings = normalizeSettings(raw.settings);
 
   // dock：只保留指向真实存在的 groupId + siteId 条目
   const dock = Array.isArray(raw.dock)
@@ -372,26 +266,6 @@ export function normalize(raw) {
   };
 }
 
-function clamp(v, min, max) {
-  const n = Number(v);
-  if (!isFinite(n)) return min;
-  return Math.max(min, Math.min(max, n));
-}
-
-/* ---------- 快照同步的「覆盖前本机快照」专用读写 ----------
-   这条记录不在 loadUnits 的白名单里（它不是同步数据，只是撤销用的本机票据），
-   所以必须单独走底层 kv，不能混进 loadUnits/saveUnit —— 否则撤销时读不到。 */
-export const CLOUD_PRE_KEY = 'monk.cloudpre.v1';
-export async function loadCloudPre() {
-  return (await kvGet([CLOUD_PRE_KEY]))[CLOUD_PRE_KEY] || null;
-}
-export async function saveCloudPre(rec) {
-  await kvSet({ [CLOUD_PRE_KEY]: rec });
-}
-export async function clearCloudPre() {
-  await kvRemove([CLOUD_PRE_KEY]);
-}
-
 /* ---------- 底层键值读写（扩展 / 预览双通道） ---------- */
 async function kvGet(keys) {
   if (hasExt) return chrome.storage.local.get(keys);
@@ -429,25 +303,6 @@ async function kvRemove(keys) {
 const lastJSON = {};       // sectionName → JSON
 const lastGroupJSON = {};  // groupId → JSON
 let lastGroupIdxJSON = null;
-
-/* 本页「刚写过」的记录（key → 时间）。同步合并要用它挡住一类很烦的回滚：
-   用户刚换完壁纸/改完设置，几秒后一轮同步把云端那份**时间戳更新**的旧记录
-   拉回来，界面闪一下又变回原样。根因是另一端会把整段设置重写一遍
-   （1.4.0 的在线壁纸每次渲染都写 fetchedAt），时间戳永远比本机新。
-   这里的窗口只保护「本页刚刚的手动改动」，10 秒后照常按时间戳合并，
-   不影响正常的跨设备同步。 */
-const recentWrites = new Map();
-const RECENT_WRITE_MS = 10 * 1000;
-
-export function markLocalWrite(keys) {
-  const t = Date.now();
-  for (const k of keys || []) recentWrites.set(k, t);
-}
-
-export function isRecentLocalWrite(key, ms = RECENT_WRITE_MS) {
-  const t = recentWrites.get(key) || 0;
-  return Date.now() - t < ms;
-}
 
 // 分组墓碑 { id: 删除时间 }。没有它，「A 机删掉的分组」在 B 机上会永远复活；
 // 有了它，合并索引时可以确定「这个 id 是真被删了」而不是「对面还没收到」。
@@ -561,12 +416,6 @@ export function externalLocalKeys(changes) {
   return ext;
 }
 
-const isEngineKey = (key) =>
-  key === GROUP_INDEX_KEY ||
-  key === SITE_TOMBS_KEY ||
-  key.startsWith(GROUP_PREFIX) ||
-  SIMPLE_SECTIONS.some((name) => sectionKey(name) === key);
-
 // 读全部本地记录 { 'monk.settings.v1': {v,updatedAt}, 'monk.group.<id>.v1': {...}, ... }
 export async function loadUnits() {
   const got = await kvGet([...SIMPLE_SECTIONS.map(sectionKey), GROUP_INDEX_KEY, SITE_TOMBS_KEY]);
@@ -629,25 +478,6 @@ export async function removeUnits(keys) {
     if (key.startsWith(GROUP_PREFIX)) delete lastGroupJSON[idFromGroupKey(key)];
   }
   return list.length;
-}
-
-// 判定本机是否「从未真正使用过」：所有参与同步的段要么缺失、要么还是
-// 首装落盘的那份默认值（updatedAt 为 0）。任何一次真实保存都会把 stamp
-// 换成当前时间，所以 updatedAt>0 就等于「用户动过」。
-// 同步用它决定首次合并的方向：初始 → 云端覆盖本地；使用中 → 必须问用户。
-const SYNCED_SECTIONS = ['settings', 'todos', 'dock', 'events', 'feeds', 'stats'];
-export async function isFreshLocal() {
-  const units = await loadUnits();
-  for (const s of SYNCED_SECTIONS) {
-    const rec = units[sectionKey(s)];
-    if (rec && (rec.updatedAt || 0) > 0) return false;
-  }
-  const idx = units[GROUP_INDEX_KEY];
-  if (idx && (idx.updatedAt || 0) > 0) return false;
-  for (const k of Object.keys(units)) {
-    if (k.startsWith(GROUP_PREFIX) && (units[k].updatedAt || 0) > 0) return false;
-  }
-  return true;
 }
 
 function groupsFromUnits(units) {
@@ -951,11 +781,6 @@ export async function saveData(data, stamp = Date.now()) {
   }
 
   applySavePlan(plan);
-
-  // 本页手动改动记一笔，见 recentWrites 的注释（防同步把刚改的东西拉回旧值）。
-  // 必须在写盘之前记：写盘是异步的，写完再记的话，中间这几毫秒里恰好到达的
-  // 一轮「远端覆盖」会认为本页没改过，把旧值写回来。
-  markLocalWrite(plan.changed);
 
   for (const k of plan.changed) noteStamp(k, stamp);
   if (Object.keys(plan.writes).length) await kvSet(plan.writes);

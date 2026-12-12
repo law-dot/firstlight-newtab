@@ -9,6 +9,7 @@ import {
   applySyncMode, backupToCloud, restoreFromCloud,
   davErrText, reloadSyncConf
 } from '../core/sync.js';
+import { SETTINGS_FIELDS, getByPath } from '../core/schema.js';
 import { renderWeather, refreshWeather, WEATHER_TTL, fxSync } from './weather.js';
 import { applyWallpaper } from './wallpaper.js';
 import { applyTodoMode } from './todo.js';
@@ -134,15 +135,32 @@ function renderAccentUI() {
   if (picker && !accentPicking) picker.value = cur;
 }
 
+/* 设置面板的简单控件回填由 schema 的 ui 声明驱动：
+   新增字段时在 schema.js 写一行 ui，这里不用再改。复杂控件（色板、色卡、
+   壁纸来源状态）仍单独处理。正在编辑的输入框不回填，免得打字被打断。 */
+function fillSettingsUI(s) {
+  for (const f of SETTINGS_FIELDS) {
+    if (!f.ui) continue;
+    const el = $(f.ui.id);
+    if (!el || document.activeElement === el) continue;
+    const v = getByPath(s, f.path) ?? f.default;
+    if (f.ui.control === 'checked') el.checked = !!v;
+    else if (f.ui.control === 'segment') {
+      $$(f.ui.id + ' button').forEach((b) =>
+        b.classList.toggle('on', String(b.dataset.val) === String(v))
+      );
+    } else el.value = String(v);
+  }
+}
+
 export function syncSettingsUI() {
   const s = state.data.settings;
+  fillSettingsUI(s);
   // 壁纸模糊：只有图片 / 在线壁纸有细节可虚化，纯色和渐变拖了也看不出，直接置灰
   const blur = s.wallpaper.blur ?? 12;
   const canBlur = s.wallpaper.type === 'image' || s.wallpaper.type === 'online';
 
-  $$('#themeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.val === s.theme));
   renderAccentUI();
-  $('#engineSelect').value = s.engine;
   // 引擎按钮是自绘面板的触发器，文字要跟隐藏 select 的选中项一起刷
   const engineBtn = $('#engineBtn');
   const engineOpt = $('#engineSelect').selectedOptions[0];
@@ -150,34 +168,23 @@ export function syncSettingsUI() {
   // 引擎下拉已从设置里移除（主界面搜索框旁就能换），只剩自定义地址这一行按需显隐
   const ceField = $('#customEngineField');
   if (ceField) ceField.hidden = s.engine !== 'custom';
-  const customEngine = $('#customEngine');
-  if (customEngine) customEngine.value = s.customEngine || '';
-  $('#blurRange').value = String(blur);
   $('#blurRange').disabled = !canBlur;
   $('#blurVal').textContent = `${blur}px`;
   $('#blurHint').textContent = canBlur
     ? BLUR_HINT
     : '当前是纯色 / 渐变壁纸，模糊看不出效果；换成图片或在线壁纸才生效。';
-  $$('#todoSeg button').forEach((b) => b.classList.toggle('on', b.dataset.val === (s.todoMode || 'fab')));
-  $$('#dockSeg button').forEach((b) => b.classList.toggle('on', b.dataset.val === (s.dockMode || 'auto')));
-  $$('#siteSeg button').forEach((b) => b.classList.toggle('on', b.dataset.val === (s.siteMode || 'standard')));
-  $$('#layoutSeg button').forEach((b) => b.classList.toggle('on', b.dataset.val === (s.layout || 'standard')));
-  $('#edgeToggle').checked = !!s.edgeSettings;
-  $('#tickerToggle').checked = s.idleTicker !== false;
   const blockedN = (s.dockBlocked || []).length;
   $('#dockUnblock').hidden = !blockedN;
   if (blockedN) $('#dockUnblock').textContent = `已屏蔽 ${blockedN} 个网站 · 恢复`;
-  $('#idleSelect').value = String(s.idleMinutes || 0);
-  $$('#fxSeg button').forEach((b) =>
-    b.classList.toggle('on', b.dataset.val === (s.fxMode || 'always'))
-  );
   // 壁纸取色器开着时不重置 value：改了值原生色板会直接关掉
   const colorInput = $('#colorWallpaper');
   if (colorInput && document.activeElement !== colorInput) {
     colorInput.value = s.wallpaper.type === 'color' ? s.wallpaper.value : '#1b2735';
   }
-  if (document.activeElement !== $('#weatherCity')) {
-    $('#weatherCity').value = s.weatherCity || '';
+  // 自定义天气地址输入框的显隐随接口源走（回填后统一刷一次）
+  const customWeatherUrl = $('#customWeatherUrl');
+  if (customWeatherUrl && document.activeElement !== customWeatherUrl) {
+    customWeatherUrl.style.display = s.weatherSource === 'custom' ? '' : 'none';
   }
   if (s.weather) {
     renderWeather(s.weather, Date.now() - (s.weather.fetchedAt || 0) >= WEATHER_TTL);
@@ -188,21 +195,9 @@ export function syncSettingsUI() {
   });
 
   $('#btnOnline').classList.toggle('on', s.wallpaper.type === 'online');
-  $$('#onlineMode button').forEach((b) => {
-    b.classList.toggle('on', b.dataset.val === (s.onlineMode || 'daily'));
-  });
-  $('#onlineInterval').hidden = (s.onlineMode || 'daily') !== 'interval';
-  $$('#onlineInterval button').forEach((b) => {
-    b.classList.toggle('on', Number(b.dataset.val) === Number(s.onlineInterval || 30));
-  });
-  const src = s.onlineSource || 'auto';
-  $$('#onlineSource button').forEach((b) => b.classList.toggle('on', b.dataset.val === src));
-  const scene = s.wallpaperScene || 'nature';
-  $$('#onlineScene button').forEach((b) => b.classList.toggle('on', b.dataset.val === scene));
+  $('#onlineInterval').hidden = s.onlineMode !== 'interval';
+  const src = s.onlineSource;
   $('#customWallpaper').style.display = src === 'custom' ? '' : 'none';
-  if (document.activeElement !== $('#customWallpaper')) {
-    $('#customWallpaper').value = s.customWallpaperUrl || '';
-  }
   const online = s.wallpaper.online || {};
   const prefOk =
     src === 'auto' ||

@@ -21,8 +21,9 @@ import {
   loadSyncConf,
   saveSyncConf
 } from './store.js';
+import { SNAPSHOT, isSnapshotKey, sectionKey } from './schema.js';
 
-const SNAP_FILE = 'fl-snapshot.json';
+const SNAP_FILE = SNAPSHOT.file;
 const encoder = new TextEncoder();
 
 let conf = { mode: 'off' };
@@ -134,7 +135,7 @@ function classify(res) {
 }
 
 const isSnapshotFile = (j) =>
-  !!j && j.app === 'firstlight' && j.kind === 'snapshot' &&
+  !!j && j.app === SNAPSHOT.app && j.kind === SNAPSHOT.kind &&
   typeof j.records === 'object' && Number.isFinite(j.savedAt);
 
 async function davGetJson(dconf, name, validate, opt = {}) {
@@ -223,8 +224,11 @@ const davGetSnapshot = (dconf, opt = {}) => davGetJson(dconf, SNAP_FILE, isSnaps
 async function snapshotRecords() {
   const units = await loadUnits();
   const out = {};
-  // 全部记录一视同仁：稍后读、日历缓存、天气缓存都进快照，没有本机专属白名单。
-  for (const [k, rec] of Object.entries(units)) if (rec?.v != null) out[k] = rec;
+  // 全部数据段一视同仁：稍后读、日历缓存、天气缓存都进快照。
+  // 边界由 schema.isSnapshotKey 一处定义（凭据 / 队列 / 缓存键永远不进）。
+  for (const [k, rec] of Object.entries(units)) {
+    if (rec?.v != null && isSnapshotKey(k)) out[k] = rec;
+  }
   return out;
 }
 
@@ -253,7 +257,7 @@ export async function backupToCloud() {
   const records = await snapshotRecords();
   const savedAt = Date.now();
   const put = await davPut(dconf, {
-    app: 'firstlight', kind: 'snapshot', ver: 2,
+    app: SNAPSHOT.app, kind: SNAPSHOT.kind, ver: SNAPSHOT.ver,
     savedAt, appVer: appVersion(), records
   });
   if (put.error) return { ok: false, reason: put.error };
@@ -374,10 +378,10 @@ function summarizeUnits(records) {
     if (k.startsWith(GROUP_PREFIX) && k !== GROUP_INDEX_KEY) {
       s.groups += 1;
       s.sites += (rec?.v?.sites || []).length;
-    } else if (k === 'monk.todos.v1') s.todos = (rec?.v || []).length;
-    else if (k === 'monk.events.v1') s.events = (rec?.v || []).length;
-    else if (k === 'monk.feeds.v1') s.feeds = (rec?.v || []).length;
-    else if (k === 'monk.reading.v1') s.reading = (rec?.v || []).length;
+    } else if (k === sectionKey('todos')) s.todos = (rec?.v || []).length;
+    else if (k === sectionKey('events')) s.events = (rec?.v || []).length;
+    else if (k === sectionKey('feeds')) s.feeds = (rec?.v || []).length;
+    else if (k === sectionKey('reading')) s.reading = (rec?.v || []).length;
   }
   return s;
 }
@@ -395,10 +399,10 @@ export async function getSyncStatus() {
     url: dconf.url || '',
     lastSyncAt: conf.lastSyncAt || 0,
     local: summarizeUnits(units),
-    localCity: units['monk.settings.v1']?.v?.weatherCity || '',
+    localCity: units[sectionKey('settings')]?.v?.weatherCity || '',
     remote: snap.data ? summarizeUnits(snap.data.records) : null,
     remoteSavedAt: snap.data?.savedAt || 0,
-    remoteCity: snap.data ? (snap.data.records?.['monk.settings.v1']?.v?.weatherCity || '') : null,
+    remoteCity: snap.data ? (snap.data.records?.[sectionKey('settings')]?.v?.weatherCity || '') : null,
     error: snap.error || ''
   };
 }

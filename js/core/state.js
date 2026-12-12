@@ -40,3 +40,17 @@ export function persist() {
   return saveData(state.data)
     .catch(() => toast('保存失败'));
 }
+
+/* 从网盘恢复 / 本机其它窗口改了数据：整份接收，不顶回旧值。
+   1.5.6 及以前这里按 wallpaperAt / isRecentLocalWrite 把本页的壁纸塞回
+   next，再 persist() 一次；persist 写的是 state.data（旧数据），于是刚
+   恢复的天气城市被旧城市整段盖回存储 —— 用户看到的就是「城市没同步过来」。
+   U 盘模型里恢复是明确的整包替换，没有任何字段需要保留。 */
+export function adoptRemoteData(next) {
+  state.data = next;
+  // 恢复后当前分组可能已经不存在，指回第一组，避免卡片区空白
+  if (!next?.groups?.some((g) => g.id === state.activeGroupId)) {
+    state.activeGroupId = next?.groups?.[0]?.id ?? null;
+  }
+  return next;
+}

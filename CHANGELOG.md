@@ -1,5 +1,16 @@
 # 更新日志
 
+## 1.5.7 — 数据字典落地，修「恢复后城市没过来」
+
+按「先把数据理清，再动代码」的顺序完成 B 阶段重构：
+
+- **新增 `js/core/schema.js`**：`DATA.md` 的可执行版本。41 个设置字段（填写项 / 开关 / 状态 / 缓存）只声明一次，默认值、枚举与范围校验、UI 控件 id、存储键、快照边界都从这里派生。新增设置项只改一处，不再跟着改 `makeDefault()` / `normalize()` / 设置面板三份代码。
+- **`store.js` 瘦了一圈**：`makeDefault()` / `normalize()` 里的手写字段清单全部删掉，改调 `settingsDefaults()` / `normalizeSettings()`；自动同步遗留的 `markLocalWrite` / `isRecentLocalWrite` / `isFreshLocal`、覆盖前撤销票据 `cloudpre` 一并删除。
+- **`sync.js` 只认字典里的键**：快照文件名、版本、进快照的记录由 schema 定义；凭据、弹窗队列、RSS 缓存等本机键仍永远不上云。
+- **设置面板回填改为字典驱动**：引擎、城市、主题、待机、壁纸模式等 20 个简单控件由 `SETTINGS_FIELDS[].ui` 自动回填；色板、色卡等复杂控件照旧单独处理。
+- **修复天气城市还原**：`app.js` 的 `onSyncRemote` 里那段「壁纸比新旧 + 刚写过就顶回」是自动同步时代的遗留。恢复时它会 `persist()` 旧 `state.data`，把刚从云端拿到的城市整段盖回旧值。现在改为 `adoptRemoteData(next)` 整份接收、不写回旧数据，并修正失效的 `activeGroupId`。
+- **测试**：新增 `tests/schema.mjs`（43 项：字典完整性、默认值、旧版迁移、快照边界、UI id 对齐）与 `tests/restore-city.mjs`（9 项：恢复后城市在 storage 与内存里都是新值）。连同原有 57 项共 109 项全过；删除两个被取代的临时复现脚本。
+
 ## 1.5.6 — 同步区再砍两个按钮
 
 U 盘式手动备份用顺手后，把设置页同步区里两个用不上的入口删掉，只剩「保存并连接 / 保存到网盘 / 从网盘恢复」：

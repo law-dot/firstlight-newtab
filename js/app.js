@@ -4,8 +4,8 @@ export const VERSION =
   typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest
     ? chrome.runtime.getManifest().version
     : '1.0.0';
-import { loadData, isRecentLocalWrite } from './core/store.js';
-import { state, persist } from './core/state.js';
+import { loadData } from './core/store.js';
+import { state, persist, adoptRemoteData } from './core/state.js';
 import { initSync, onSyncRemote } from './core/sync.js';
 import { drainPendingAdds, drainPendingReads, watchPendingAdds } from './core/pending.js';
 import { $, $$, toast } from './core/utils.js';
@@ -60,26 +60,10 @@ async function init() {
     const next = await loadData();
     const sig = normSig(next);
     if (sig === dataSig) return; // 内容一模一样：连 state.data 都不换
-    /* 壁纸按 wallpaperAt 比新旧（与同步合并同一条规则）：别的窗口/设备
-       带着**旧壁纸**写上来时，不整份换掉 —— 否则「换完闪一下又变回去」。
-       旧版标签页不认 wallpaperAt，但只要本页这份更新，我们就顶回去，
-       旧版下一轮重载就会拿到正确的壁纸，两边收敛。 */
-    const lw = state.data.settings?.wallpaper;
-    const nw = next.settings?.wallpaper;
-    let keepMine = false;
-    if (lw && nw && (Number(nw.wallpaperAt) || 0) < (Number(lw.wallpaperAt) || 0)) {
-      next.settings.wallpaper = lw;
-      keepMine = true;
-    }
-    if (isRecentLocalWrite('monk.settings.v1')) {
-      next.settings.wallpaper = state.data.settings.wallpaper;
-      keepMine = true;
-    }
-    if (keepMine) {
-      // 存储里那份已经被别人写成旧值了，把本页这份顶回去（带新时间戳）
-      persist();
-    }
-    state.data = next;
+    // U 盘式备份是整包替换：刚恢复的城市/壁纸/收藏照单全收，不把旧值顶回去。
+    // 顶回逻辑（wallpaperAt / isRecentLocalWrite + persist）会把旧城市写回存储，
+    // 表现为「从网盘恢复后城市没过来」，1.5.7 已删。
+    adoptRemoteData(next);
     dataSig = normSig(next);
     renderAll();
     applyTheme();
