@@ -3,11 +3,11 @@ import { state, persist } from '../core/state.js';
 import { $, $$, toast } from '../core/utils.js';
 import {
   normalize, makeDefault, clearWallpaper,
-  loadData, loadSyncConf, saveSyncConf, clearWebdavCreds
+  loadData, loadSyncConf, saveSyncConf
 } from '../core/store.js';
 import {
-  initSync, applySyncMode, backupToCloud, restoreFromCloud,
-  getSyncStatus, davErrText, reloadSyncConf, diagnoseWebdav
+  applySyncMode, backupToCloud, restoreFromCloud,
+  davErrText, reloadSyncConf
 } from '../core/sync.js';
 import { renderWeather, refreshWeather, WEATHER_TTL, fxSync } from './weather.js';
 import { applyWallpaper } from './wallpaper.js';
@@ -229,11 +229,9 @@ function paintSyncUI() {
   const davForm = $('#webdavForm');
   const actions = $('#syncActions');
   const backupHint = $('#syncBackupHint');
-  const status = $('#syncStatus');
   if (davForm) davForm.hidden = !on;
   if (actions) actions.hidden = !on;
   if (backupHint) backupHint.hidden = !on;
-  if (status) { status.hidden = true; status.textContent = ''; }
   $('#syncHint').textContent = on
     ? '像用 U 盘一样手动备份：网盘只在点按钮时才读写，不会自动上传或覆盖。'
     : '数据只保存在本机，不上传任何服务器。';
@@ -244,65 +242,6 @@ function paintSyncUI() {
     $('#davUrl').value = d.url || '';
     $('#davUser').value = d.username || '';
     $('#davPass').value = d.password || '';
-  }
-}
-
-/* ---- 同步状态面板：把「云端到底有没有数据」摆到明面上 ---- */
-function fmtBytes(n) {
-  return n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`;
-}
-
-function fmtSide(tag, s) {
-  if (!s) return `${tag}：（空）`;
-  return `${tag}：${s.records} 条记录 · ${s.groups} 个分组 / ${s.sites} 个站点 · 待办 ${s.todos} · 日程 ${s.events} · 订阅 ${s.feeds} · 稍后读 ${s.reading || 0} · 约 ${fmtBytes(s.bytes)}`;
-}
-
-function formatSyncStatus(st, diagRows) {
-  const t = (ts) => (ts ? new Date(ts).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '从未');
-  if (!st.active) return '模式：未开启备份';
-  const lines = [
-    '模式：U 盘式网盘备份（手动保存 / 恢复）',
-    `服务器：${st.url}`,
-    '',
-    fmtSide('本机', st.local),
-    fmtSide('云端', st.remote),
-    ''
-  ];
-  if (!st.remote) {
-    lines.push('云端还没有备份。点「保存到网盘」把本机这份存上去。');
-  } else {
-    lines.push(`云端备份时间：${t(st.remoteSavedAt)}`);
-    lines.push(`云端备份大小：${fmtBytes(st.remote.bytes)}`);
-    lines.push(`天气城市：本机「${st.localCity || '未设置'}」 · 云端「${st.remoteCity || '未设置'}」`);
-    lines.push('ℹ 本页只显示两份各自的现状，不判断谁新谁旧——刚在哪台改过，就在那台点「保存到网盘」。');
-  }
-  if (st.error) lines.push(`⚠ 云端读取失败：${davErrText(st.error)}`);
-  if (diagRows?.length) {
-    lines.push('', '连接诊断：');
-    lines.push(...diagRows.map((r) => `${r.ok ? '✓' : '✗'} ${r.name}：${r.detail}`));
-  }
-  return lines.join('\n');
-}
-
-async function refreshSyncStatus() {
-  const el = $('#syncStatus');
-  el.hidden = false;
-  el.textContent = '正在读取…';
-  try {
-    const st = await getSyncStatus();
-    // 连接诊断并进状态面板：一次点击同时给出「有没有备份」和「连接好不好」
-    const dconf = {
-      url: $('#davUrl').value.trim(),
-      username: $('#davUser').value.trim(),
-      password: $('#davPass').value
-    };
-    const diagRows = await diagnoseWebdav(dconf);
-    syncConf = await loadSyncConf();
-    paintSyncUI();          // 会按新模式重排表单（并清空 status 文本）
-    el.textContent = formatSyncStatus(st, diagRows);
-    el.hidden = false;
-  } catch (err) {
-    el.textContent = `读取失败：${err?.message || err}`;
   }
 }
 
@@ -346,26 +285,6 @@ async function saveWebdav() {
   await reloadSyncConf();
   paintSyncUI();
   toast('配置已保存。现在可以「保存到网盘」，或「从网盘恢复」', 4500);
-}
-
-/* 清除本机保存的网盘凭据。
-   密码是明文存在 chrome.storage.local 的——扩展里没有可信的本地密钥可用，
-   「加密」只能把钥匙和锁放进同一个抽屉，是假安全。所以不假装加密，
-   至少要给一个立刻擦掉的出口：共用电脑、换网盘、怀疑泄露时用。
-   只清密码并切回「关闭」，URL/账号保留，重新输入密码即可恢复。 */
-async function clearDavCreds() {
-  const yes = window.confirm(
-    '清除后本机不再保存网盘密码，备份会切回「关闭」。\n' +
-      '网盘上已存的备份不会删除，重新填写密码即可继续使用。\n\n确定清除吗？'
-  );
-  if (!yes) return;
-  await clearWebdavCreds();
-  await reloadSyncConf();
-  syncConf = await loadSyncConf();
-  const pass = $('#davPass');
-  if (pass) pass.value = '';
-  paintSyncUI();
-  toast('已清除本机保存的网盘密码');
 }
 
 async function setSyncMode(mode) {
@@ -601,8 +520,6 @@ export function bindSettings() {
   });
   $('#btnSyncPull')?.addEventListener('click', pullFromRemote);   // 从网盘恢复
   $('#btnSyncPush')?.addEventListener('click', pushFromLocal);   // 保存到网盘
-  $('#btnDavClear')?.addEventListener('click', clearDavCreds);
-  $('#btnSyncStatus')?.addEventListener('click', refreshSyncStatus);
   $('#btnDavSave')?.addEventListener('click', saveWebdav);
 
   $('#btnExport').addEventListener('click', exportData);

@@ -2328,20 +2328,6 @@ body.drawer-open .drawer { transform: translateX(0); }
   font-size: 11px;
 }
 
-.sync-status {
-  margin: 8px 0 2px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--input);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px;
-  line-height: 1.65;
-  white-space: pre-wrap;
-  word-break: break-all;
-  color: var(--muted);
-  user-select: text;
-}
-
 
 /* ---------- 快捷键设置 ---------- */
 .hotkey-list {
