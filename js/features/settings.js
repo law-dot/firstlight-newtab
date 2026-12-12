@@ -9,7 +9,7 @@ import {
   initSync, isSyncAvailable, overwriteLocalFromRemote, overwriteRemoteFromLocal,
   takeDirectionChoice, applySyncMode,
   syncNow, getSyncStatus, testWebdav, davErrText,
-  reloadSyncConf, diagnoseWebdav
+  reloadSyncConf, diagnoseWebdav, undoCloudCover, hasCloudPreCover
 } from '../core/sync.js';
 import { renderWeather, WEATHER_TTL, fxSync } from './weather.js';
 import { applyWallpaper } from './wallpaper.js';
@@ -232,17 +232,26 @@ function paintSyncUI() {
   const hint = $('#syncHint');
   const pullBtn = $('#btnSyncPull');
   const pushBtn = $('#btnSyncPush');
+  const undoBtn = $('#btnCloudUndo');
   const davForm = $('#webdavForm');
   const actions = $('#syncActions');
   const status = $('#syncStatus');
   const autoRow = $('#syncAutoRow');
   const autoToggle = $('#syncAutoToggle');
+  const viaDav = syncConf.mode === 'webdav' || syncConf.mode === 'snapshot';
   if (pullBtn) pullBtn.hidden = syncConf.mode === 'off';
   if (pushBtn) pushBtn.hidden = syncConf.mode === 'off';
   if (autoRow) autoRow.hidden = syncConf.mode === 'off';
   if (autoToggle) autoToggle.checked = syncConf.autoSync !== false;
-  if (davForm) davForm.hidden = syncConf.mode !== 'webdav';
+  if (davForm) davForm.hidden = !viaDav;
   if (actions) actions.hidden = syncConf.mode === 'off';
+  // 撤销按钮是否有用，异步查一次（覆盖过才有快照）
+  if (undoBtn) {
+    undoBtn.hidden = syncConf.mode !== 'snapshot';
+    if (syncConf.mode === 'snapshot') {
+      hasCloudPreCover().then((yes) => { undoBtn.hidden = !yes; }).catch(() => { undoBtn.hidden = true; });
+    }
+  }
   if (status) {
     status.hidden = true;
     status.textContent = '';
@@ -259,6 +268,9 @@ function paintSyncUI() {
       : '';
     hint.textContent = `经浏览器账号（Edge/Chrome）同步，数据会经过微软/谷歌服务器。${last}` +
       (manual ? '当前为手动模式：只在点「立即同步」时与云端交换。' : '');
+  } else if (syncConf.mode === 'snapshot') {
+    hint.textContent = '本机一有改动就自动把整包数据备份到你的网盘；另一台打开时若发现新备份，会问你要不要用云端覆盖本机。' +
+      (manual ? '当前为手动模式：只在点「立即同步」时与网盘交换。' : '');
   } else if (syncConf.mode === 'webdav') {
     hint.textContent = '经你自己的 WebDAV 网盘同步全量快照；打开新标签页时自动同步，也可点「立即同步」。' +
       (manual ? '当前为手动模式：只在点「立即同步」时与网盘交换。' : '');
@@ -267,7 +279,7 @@ function paintSyncUI() {
   }
   // 回填只在「没在用键盘编辑」时做：否则用户正打着密码，一次状态刷新就把输入清空
   const editing = ['davUrl', 'davUser', 'davPass'].includes(document.activeElement?.id);
-  if (syncConf.mode === 'webdav' && davForm && !editing && syncConf.webdav) {
+  if (viaDav && davForm && !editing && syncConf.webdav) {
     const d = syncConf.webdav;
     $('#davUrl').value = d.url || '';
     $('#davUser').value = d.username || '';
@@ -307,6 +319,31 @@ function formatSyncStatus(st) {
       lines.push('ℹ 两边数量不一致：点「立即同步」做一次双向合并即可。');
     } else {
       lines.push('✓ 两边一致。');
+    }
+  } else if (st.mode === 'snapshot') {
+    lines.push(`模式：网盘备份（整包快照）`, `服务器：${st.url}`, `上次同步：${t(st.lastSyncAt)}`);
+    lines.push('');
+    lines.push(fmtSide('本机', st.local), ...localOnlyNote);
+    lines.push(fmtSide('云端', st.remote));
+    lines.push('');
+    if (st.error) lines.push(`⚠ 云端读取失败：${davErrText(st.error)}`);
+    else if (!st.remote) lines.push('云端还没有备份，保存并连接后会自动推一份上去。');
+    else {
+      lines.push(`备份时间：${t(st.remoteSavedAt)} · 来自设备 ${st.remoteDeviceId || '?'}`);
+      lines.push(`备份代际：云端 gen ${st.remoteGen || 0} · 本机已应用 gen ${st.myGen || 0}`);
+      if (st.remoteDeviceId && st.remoteDeviceId !== st.deviceId) {
+        lines.push('（这是另一台设备写的备份）');
+      }
+      if (st.offer) {
+        lines.push('');
+        lines.push(`ℹ 云端有更新的备份（gen ${st.offer.gen}，${t(st.offer.savedAt)}）。`);
+        lines.push('  点「用云端覆盖本机」即可整包恢复；本机现状会先存一份，可撤销。');
+      }
+      if (st.preCover) lines.push('（本机存有一份覆盖前快照，可点「撤销上次覆盖」）');
+      if (st.peer?.newer) {
+        lines.push('');
+        lines.push(`⚠ 云端由 v${st.peer.ver} 写入，比本机新；本机暂不上传，请先升级到最新版。`);
+      }
     }
   } else if (st.mode === 'webdav') {
     lines.push(`模式：WebDAV`, `服务器：${st.url}`, `上次同步：${t(st.lastSyncAt)}`);
@@ -361,8 +398,8 @@ async function doSyncNow() {
   const r = await syncNow();
   if (!r.ok) {
     toast(`同步失败：${davErrText(r.reason)}`, 5000);
-    // WebDAV 模式下顺手把诊断摊开，省得用户再点一次
-    if (syncConf?.mode === 'webdav' && $('#davUrl')?.value) await runDavDiag(true);
+    // 网盘模式下顺手把诊断摊开，省得用户再点一次
+    if ((syncConf?.mode === 'webdav' || syncConf?.mode === 'snapshot') && $('#davUrl')?.value) await runDavDiag(true);
     return;
   }
   if (r.pulled) {
@@ -410,7 +447,9 @@ async function saveWebdav() {
     toast('没有该域名的网络权限，无法连接');
     return;
   }
-  syncConf = { ...syncConf, mode: 'webdav', webdav: { url, username, password } };
+  // 保留当前选的网盘模式（snapshot / webdav），别在这里把它硬切回旧版
+  const davMode = syncConf?.mode === 'snapshot' ? 'snapshot' : 'webdav';
+  syncConf = { ...syncConf, mode: davMode, webdav: { url, username, password } };
   await saveSyncConf(syncConf);
   // 关键：同步引擎自己也缓存了一份 conf。不刷新它，它仍用旧配置（甚至没有账号密码），
   // 于是「测试连接成功」之后紧接着的第一次同步就会失败。
@@ -445,7 +484,7 @@ async function testDav() {
     return;
   }
   toast('正在测试连接（读写各测一次）…');
-  const r = await testWebdav({ url, username, password });
+  const r = await testWebdav({ url, username, password }, syncConf?.mode);
   if (!r.ok) {
     toast(`连接失败：${davErrText(r.reason)}`, 5000);
     await runDavDiag(false);
@@ -493,7 +532,7 @@ async function runDavDiag(auto) {
   };
   el.hidden = false;
   el.textContent = '正在逐项诊断…';
-  const rows = await diagnoseWebdav(dconf);
+  const rows = await diagnoseWebdav(dconf, syncConf?.mode);
   const head = auto ? '同步失败，自动诊断：' : '连接诊断：';
   el.textContent = [head, ...rows.map((r) => `${r.ok ? '✓' : '✗'} ${r.name}：${r.detail}`)].join('\n');
   el.hidden = false;
@@ -505,9 +544,10 @@ async function setSyncMode(mode) {
     toast('当前预览环境不支持浏览器同步');
     return;
   }
-  // 还没填过 WebDAV 配置：先只切界面，填好「保存并连接」后再真正开同步
-  if (mode === 'webdav' && !syncConf.webdav) {
-    syncConf = { ...syncConf, mode: 'webdav' };
+  // 还没填过网盘配置：先只切界面，填好「保存并连接」后再真正开同步
+  const viaDav = mode === 'webdav' || mode === 'snapshot';
+  if (viaDav && !syncConf.webdav) {
+    syncConf = { ...syncConf, mode };
     await saveSyncConf(syncConf);
     paintSyncUI();
     toast('填好地址和账号后，点「保存并连接」');
@@ -545,6 +585,7 @@ async function setSyncMode(mode) {
   paintSyncUI();
   toast(
     mode === 'browser' ? '已开启浏览器账号同步'
+      : mode === 'snapshot' ? '已开启网盘备份：改动会自动整包上云'
       : mode === 'webdav' ? '已开启 WebDAV 同步'
       : '已关闭同步'
   );
@@ -552,11 +593,14 @@ async function setSyncMode(mode) {
 
 // 手动「以云端为准」：覆盖前先确认，避免误点丢数据
 async function pullFromRemote() {
-  const viaDav = syncConf?.mode === 'webdav';
+  const isSnap = syncConf?.mode === 'snapshot';
+  const viaDav = isSnap || syncConf?.mode === 'webdav';
   const src = viaDav ? '网盘上的快照' : '云端';
   const yes = window.confirm(
-    `这会用${src}覆盖本机的分组、待办、订阅源等全部内容，且无法撤销。\n\n` +
-      '本机比云端新的改动会一并丢失。确定继续吗？'
+    isSnap
+      ? '这会用网盘上的备份整包覆盖本机。\n本机现状会先存一份，覆盖错了可以点「撤销上次覆盖」找回来。\n\n确定继续吗？'
+      : `这会用${src}覆盖本机的分组、待办、订阅源等全部内容，且无法撤销。\n\n` +
+        '本机比云端新的改动会一并丢失。确定继续吗？'
   );
   if (!yes) return;
   toast(viaDav ? '正在从网盘读取快照…' : '正在从云端读取…');
@@ -580,7 +624,7 @@ async function pullFromRemote() {
    用途：开启同步时选了「云端归本机管」，或云端被污染/回滚后，
    用数据完好的这台机器把它顶回去（1.5.0 真机事故的恢复入口）。 */
 async function pushFromLocal() {
-  const viaDav = syncConf?.mode === 'webdav';
+  const viaDav = syncConf?.mode === 'webdav' || syncConf?.mode === 'snapshot';
   const yes = window.confirm(
     '这会把本机的分组、待办、订阅源等全部内容推上云端，\n' +
       '云端现有的数据会被覆盖，且无法撤销。确定继续吗？'
@@ -596,6 +640,27 @@ async function pushFromLocal() {
   syncConf = await loadSyncConf();
   paintSyncUI();
   toast(`已把本机 ${res.count} 项数据推上云端`);
+}
+
+/* 撤销「云端覆盖本机」：把覆盖前的本机快照整包写回。
+   注意撤销的是本机 —— 云端那份不动，免得把已经推上去的撤销再传回去。 */
+async function undoCloudCoverLocal() {
+  const yes = window.confirm(
+    '把本机恢复到「上次从云端覆盖之前」的样子？\n云端的数据不会改动。确定继续吗？'
+  );
+  if (!yes) return;
+  const res = await undoCloudCover();
+  if (!res.ok) {
+    toast(res.reason === 'empty' ? '没有可撤销的快照' : '撤销失败', 4000);
+    return;
+  }
+  state.data = await loadData();
+  state.activeGroupId = state.data.groups[0]?.id ?? null;
+  renderAll();
+  applyTheme();
+  await applyWallpaper();
+  paintSyncUI();
+  toast(`已恢复覆盖前的 ${res.count} 项本机数据`);
 }
 
 /* ================= 抽屉开关 ================= */
@@ -769,6 +834,7 @@ export function bindSettings() {
   });
   $('#btnSyncPull')?.addEventListener('click', pullFromRemote);
   $('#btnSyncPush')?.addEventListener('click', pushFromLocal);
+  $('#btnCloudUndo')?.addEventListener('click', undoCloudCoverLocal);
   $('#syncAutoToggle')?.addEventListener('change', async (e) => {
     syncConf = { ...syncConf, autoSync: e.target.checked };
     await saveSyncConf(syncConf);

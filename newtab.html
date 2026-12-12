@@ -354,8 +354,9 @@
       <label>数据同步</label>
       <div class="seg" id="syncSeg">
         <button data-val="off" type="button">关闭</button>
+        <button data-val="snapshot" type="button">网盘备份</button>
         <button data-val="browser" type="button">浏览器账号</button>
-        <button data-val="webdav" type="button">WebDAV</button>
+        <button data-val="webdav" type="button">WebDAV（旧）</button>
       </div>
       <p class="hint" id="syncHint">数据只保存在本机，不上传任何服务器。</p>
       <label class="toggle" id="syncAutoRow" hidden>
@@ -381,6 +382,7 @@
         <button class="btn small" id="btnSyncStatus" type="button">查看同步状态</button>
         <button class="btn small" hidden id="btnSyncPull" type="button">用云端覆盖本机</button>
         <button class="btn small" id="btnSyncPush" type="button">用本机覆盖云端</button>
+        <button class="btn small" hidden id="btnCloudUndo" type="button">撤销上次覆盖</button>
       </div>
       <pre class="sync-status" id="syncStatus" hidden></pre>
     </section>

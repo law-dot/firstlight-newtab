@@ -380,6 +380,20 @@ function clamp(v, min, max) {
   return Math.max(min, Math.min(max, n));
 }
 
+/* ---------- 快照同步的「覆盖前本机快照」专用读写 ----------
+   这条记录不在 loadUnits 的白名单里（它不是同步数据，只是撤销用的本机票据），
+   所以必须单独走底层 kv，不能混进 loadUnits/saveUnit —— 否则撤销时读不到。 */
+export const CLOUD_PRE_KEY = 'monk.cloudpre.v1';
+export async function loadCloudPre() {
+  return (await kvGet([CLOUD_PRE_KEY]))[CLOUD_PRE_KEY] || null;
+}
+export async function saveCloudPre(rec) {
+  await kvSet({ [CLOUD_PRE_KEY]: rec });
+}
+export async function clearCloudPre() {
+  await kvRemove([CLOUD_PRE_KEY]);
+}
+
 /* ---------- 底层键值读写（扩展 / 预览双通道） ---------- */
 async function kvGet(keys) {
   if (hasExt) return chrome.storage.local.get(keys);
@@ -1023,7 +1037,7 @@ export async function loadGroupList() {
 export async function loadSyncConf() {
   const raw = (await kvGet([SYNC_CONF_KEY]))[SYNC_CONF_KEY];
   const conf = { mode: 'off', webdav: null, lastSyncAt: 0, mergedOnce: false, ...(raw || {}) };
-  if (!['off', 'browser', 'webdav'].includes(conf.mode)) conf.mode = 'off';
+  if (!['off', 'browser', 'webdav', 'snapshot'].includes(conf.mode)) conf.mode = 'off';
   return conf;
 }
 
