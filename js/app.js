@@ -90,8 +90,8 @@ async function init() {
     await applyWallpaper();
     /* 云端覆盖会换掉天气城市，但 renderAll 只回填输入框、不重取天气。
        不在这里补一次，卡片会停在上一座城市（或「未设城市」）直到 5 分钟轮询 ——
-       用户看到的就是「城市没同步过来」（1.5.3 修）。撤销本机时跳过，
-       免得新抓的天气缓存被当成新改动又推上云。 */
+       用户看到的就是「城市没同步过来」（1.5.3 修）。opt.skipWeather
+       留给不希望天气抓取写回设置的特殊调用方。 */
     if (!opt.skipWeather) refreshWeather();
     fxSync();
   });

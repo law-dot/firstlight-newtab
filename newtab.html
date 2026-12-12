@@ -355,15 +355,8 @@
       <div class="seg" id="syncSeg">
         <button data-val="off" type="button">关闭</button>
         <button data-val="snapshot" type="button">网盘备份</button>
-        <button data-val="browser" type="button">浏览器账号</button>
-        <button data-val="webdav" type="button">WebDAV（旧）</button>
       </div>
       <p class="hint" id="syncHint">数据只保存在本机，不上传任何服务器。</p>
-      <label class="toggle" id="syncAutoRow" hidden>
-        <span>自动同步（关闭后仅点「立即同步」时才与云端交换）</span>
-        <input id="syncAutoToggle" type="checkbox" checked>
-        <span></span>
-      </label>
       <div class="webdav-form" id="webdavForm" hidden>
         <input id="davUrl" placeholder="目录地址，如 https://dav.jianguoyun.com/dav/chujian/">
         <input id="davUser" autocomplete="off" placeholder="账号（坚果云填注册邮箱）">
@@ -380,9 +373,8 @@
       <div class="row" id="syncActions" hidden>
         <button class="btn small" id="btnSyncNow" type="button">立即同步</button>
         <button class="btn small" id="btnSyncStatus" type="button">查看同步状态</button>
-        <button class="btn small" hidden id="btnSyncPull" type="button">用云端覆盖本机</button>
+        <button class="btn small" id="btnSyncPull" type="button">用云端覆盖本机</button>
         <button class="btn small" id="btnSyncPush" type="button">用本机覆盖云端</button>
-        <button class="btn small" hidden id="btnCloudUndo" type="button">撤销上次覆盖</button>
       </div>
       <pre class="sync-status" id="syncStatus" hidden></pre>
     </section>

@@ -8,10 +8,9 @@ const DB_STORE = 'files';
 // 逻辑段：数据模型层的划分，内存里仍是 data.settings / data.groups / ...
 export const SECTIONS = ['settings', 'groups', 'todos', 'dock', 'events', 'feeds', 'calfeeds', 'reading', 'stats'];
 // 「一段一条记录」的简单段。groups 例外：它按分组拆成多条记录，见下
-// feeds = 订阅的「配置」（地址/名称/颜色，要跨设备同步）
-// calfeeds = 订阅的「内容」（抓到的日历事件，只存本机，永不参与同步）
-//   两者必须分开：几百个事件的 ICS 塞进 monk.feeds.v1 会撞 8KB 单项上限，
-//   整个 feeds 段一起不同步（与 1.1.0 分组超限同款问题）。
+// feeds = 订阅的「配置」（地址/名称/颜色），calfeeds = 订阅的「内容」。
+//   两者分开保留：1.5.4 起整包快照会把两段都带上云，不再有 8KB 上限；
+//   但分段的形状不动，避免动到数据模型。
 export const SIMPLE_SECTIONS = ['settings', 'todos', 'dock', 'events', 'feeds', 'calfeeds', 'reading', 'stats'];
 
 const sectionKey = (s) => `monk.${s}.v1`;
@@ -129,7 +128,7 @@ export function makeDefault() {
   };
 }
 
-/* ---------- 订阅内容（只存本机，永不参与同步） ----------
+/* ---------- 订阅内容（1.5.4 起随整包快照同步） ----------
    calfeeds[id] = { items: [{ date, time, text, rrule }], lastSync, error }
    单个源最多留 MAX_CAL_ITEMS 条：日历订阅常是「每天一条」的长期日程，
    不设上限本机存储会无限长。500 条够覆盖一年多的每日事件。 */
@@ -168,8 +167,7 @@ function normalizeCalFeeds(raw) {
 /* ---------- 稍后读（1.5.0） ----------
    一条只留五样：能跳回去、能认出来、能排序、知道读没读。
    正文不进库 —— 这是「稍后读」，不是「存档」。
-   只存本机（见 sync.js 的 LOCAL_ONLY）：条目一多必然撞 storage.sync 的
-   8KB 单项上限，而「这台机器上还欠几篇没读」本来就该各机各算。 */
+   1.5.4 起随整包快照同步；此前因 storage.sync 的 8KB 限制只存本机。 */
 export const READING_MAX = 500;
 
 export function hostOfUrl(url) {
@@ -970,7 +968,7 @@ export async function saveData(data, stamp = Date.now()) {
    （会和 newtab 的内存态并发打架）。popup 只把「想收藏什么」追加进队列，
    newtab 侧（pending.js）排空队列、走正规的 persist + 同步链路。
    newtab 没开着也不丢：下次打开新标签页时排空。
-   队列是机器本地的瞬态数据，永不参与同步（见 sync.js 的 LOCAL_ONLY）。 */
+   队列是机器本地的瞬态数据，不在 loadUnits 的记录白名单里，因此不进快照。 */
 export const PENDING_ADDS_KEY = 'monk.pendingadds.v1';
 const PENDING_MAX = 20; // 攒太多也没意义，上限一过丢最旧的
 
@@ -1036,8 +1034,10 @@ export async function loadGroupList() {
 /* ---------- 同步配置：只存本机，永不参与同步 ---------- */
 export async function loadSyncConf() {
   const raw = (await kvGet([SYNC_CONF_KEY]))[SYNC_CONF_KEY];
-  const conf = { mode: 'off', webdav: null, lastSyncAt: 0, mergedOnce: false, ...(raw || {}) };
-  if (!['off', 'browser', 'webdav', 'snapshot'].includes(conf.mode)) conf.mode = 'off';
+  const conf = { mode: 'off', webdav: null, lastSyncAt: 0, deviceId: '', snapGen: 0, ...(raw || {}) };
+  // 1.5.4 起只剩整包快照一种模式。旧配置里的 browser / webdav 一律归 off，
+  // 网盘地址账号密码保留，用户在设置里重新选「网盘备份」即可，不用重新填。
+  if (!['off', 'snapshot'].includes(conf.mode)) conf.mode = 'off';
   return conf;
 }
 
