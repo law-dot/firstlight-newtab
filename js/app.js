@@ -60,7 +60,7 @@ async function init() {
      写新一次，不抹平的话每次都判成「内容变了」，renderAll 一轮一轮空转
      （favicon 重建、设置下拉回填，看起来就是图标和选项在闪）。 */
   let dataSig = normSig(state.data);
-  onSyncRemote(async () => {
+  onSyncRemote(async (opt = {}) => {
     const next = await loadData();
     const sig = normSig(next);
     if (sig === dataSig) return; // 内容一模一样：连 state.data 都不换
@@ -88,6 +88,12 @@ async function init() {
     renderAll();
     applyTheme();
     await applyWallpaper();
+    /* 云端覆盖会换掉天气城市，但 renderAll 只回填输入框、不重取天气。
+       不在这里补一次，卡片会停在上一座城市（或「未设城市」）直到 5 分钟轮询 ——
+       用户看到的就是「城市没同步过来」（1.5.3 修）。撤销本机时跳过，
+       免得新抓的天气缓存被当成新改动又推上云。 */
+    if (!opt.skipWeather) refreshWeather();
+    fxSync();
   });
   // 弹窗收藏的落地：newtab 开着时实时排空；没开着就等下次启动（上面启动路径兜底）
   watchPendingAdds(drainFromPopup);

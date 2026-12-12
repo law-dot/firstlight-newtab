@@ -11,7 +11,7 @@ import {
   syncNow, getSyncStatus, testWebdav, davErrText,
   reloadSyncConf, diagnoseWebdav, undoCloudCover, hasCloudPreCover
 } from '../core/sync.js';
-import { renderWeather, WEATHER_TTL, fxSync } from './weather.js';
+import { renderWeather, refreshWeather, WEATHER_TTL, fxSync } from './weather.js';
 import { applyWallpaper } from './wallpaper.js';
 import { applyTodoMode } from './todo.js';
 import { applyDockMode, renderDock } from './dock.js';
@@ -331,6 +331,7 @@ function formatSyncStatus(st) {
     else {
       lines.push(`备份时间：${t(st.remoteSavedAt)} · 来自设备 ${st.remoteDeviceId || '?'}`);
       lines.push(`备份代际：云端 gen ${st.remoteGen || 0} · 本机已应用 gen ${st.myGen || 0}`);
+      lines.push(`天气城市：本机「${st.localCity || '未设置'}」 · 云端「${st.remoteCity == null ? '无备份' : (st.remoteCity || '未设置')}」`);
       if (st.remoteDeviceId && st.remoteDeviceId !== st.deviceId) {
         lines.push('（这是另一台设备写的备份）');
       }

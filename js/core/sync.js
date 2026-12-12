@@ -906,7 +906,8 @@ export async function undoCloudCover() {
   await clearCloudPre();
   conf.lastSyncAt = Date.now();
   await saveSyncConf(conf);
-  if (remoteListener) remoteListener();
+  // 撤销只改本机：别让天气刷新顺手 persist 一份新缓存，把刚撤销的数据又推上云
+  if (remoteListener) remoteListener({ skipWeather: true });
   return { ok: true, count: Object.keys(records).length };
 }
 
@@ -1918,7 +1919,10 @@ export async function getSyncStatus() {
     lastSyncAt: conf.lastSyncAt || 0,
     deviceId: conf.deviceId || '',
     local: summarizeUnits(syncable),
-    localOnly
+    localOnly,
+    // 状态面板要能一眼看出「城市到底在哪一边」。天气城市藏在整段 settings 里，
+    // 只比记录条数看不出来（1.5.3 加）。
+    localCity: units[SETTINGS_KEY]?.v?.weatherCity || ''
   };
   if (conf.mode === 'browser' && hasSync) {
     try {
@@ -1945,6 +1949,7 @@ export async function getSyncStatus() {
       remoteSavedAt: snap.data?.savedAt || 0,
       remoteDeviceId: snap.data?.deviceId || '',
       remoteGen: snap.data?.gen || 0,
+      remoteCity: snap.data ? (snap.data.records?.[SETTINGS_KEY]?.v?.weatherCity || '') : null,
       myGen: conf.snapGen || 0,
       offer: lastSnapOffer,
       preCover: !!(await loadCloudPre())?.records,
@@ -2023,11 +2028,23 @@ export async function syncNow() {
   if (conf.mode === 'snapshot') {
     resetDavCooldown();
     // 用户点「立即同步」时明确在手势里：允许弹「是否用云端覆盖」。
-    // 若有本机未推的改动，先把它们推上去，再做一次检查（推完 gen 已是最新，
-    // 通常不会反过来提示覆盖自己刚推的那份）。
     const hasLocal = pendingPush.size > 0;
     pendingPush.clear();
     clearTimeout(pushTimer);
+    /* 新装机第一次连接：先读云端，再决定本机待推改动怎么处理。
+       旧版这里无条件「先推后拉」，而新装机开机会因为壁纸等动作把 settings
+       记成待推 —— 一份空白默认设置就把云端整包顶掉，典型症状是「天气城市
+       没了」（1.5.3 修）。第一次连接没有 snapGen 基线，必须先问用户方向。 */
+    if (!Number(conf.snapGen)) {
+      const first = await snapshotRound(true);
+      if (!first.ok || first.pulled || first.declined) return first;
+      if (hasLocal) {
+        const pushed = await snapshotPush(false);
+        if (!pushed.ok) return pushed;
+      }
+      return first;
+    }
+    // 已有基线：保留原来的「先推本机改动，再检查云端」顺序
     if (hasLocal) {
       const pushed = await snapshotPush(false);
       if (!pushed.ok) return pushed;
