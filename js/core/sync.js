@@ -221,6 +221,59 @@ async function davProbe(dconf) {
 /* ---------- 整包快照：保存 / 恢复 ---------- */
 const davGetSnapshot = (dconf, opt = {}) => davGetJson(dconf, SNAP_FILE, isSnapshotFile, opt);
 
+/* ---------- 旧格式备份（只读迁移源）----------
+   1.5.1 把云端拆成四个分文件；1.5.0 及更早在 firstlight-sync.json 里放整包。
+   1.5.5 起只读写 fl-snapshot.json，于是老用户升级后点「从网盘恢复」会读不到
+   自己以前的备份。这里在「新快照不存在」时读一次旧格式，恢复后顺手写成新快照，
+   旧文件原样留在网盘当存档，不删不改。 */
+const LEGACY_SPLIT_FILES = [
+  { id: 'settings', file: 'fl-settings.json' },
+  { id: 'sites', file: 'fl-sites.json' },
+  { id: 'todos', file: 'fl-todos.json' },
+  { id: 'feeds', file: 'fl-feeds.json' }
+];
+const LEGACY_SINGLE_FILE = 'firstlight-sync.json';
+
+// 旧格式当时覆盖的数据域（稍后读、日历缓存从没进过旧快照，迁移时不能拿它们当「云端已删」）
+const LEGACY_SCOPES = [
+  sectionKey('settings'), sectionKey('dock'), sectionKey('stats'),
+  GROUP_INDEX_KEY, sectionKey('sitetombs'),
+  sectionKey('todos'),
+  sectionKey('feeds'), sectionKey('events')
+];
+const isLegacyScoped = (key) =>
+  LEGACY_SCOPES.includes(key) || (String(key).startsWith(GROUP_PREFIX) && String(key).endsWith('.v1'));
+
+const isLegacySingle = (j) => !!j && j.app === SNAPSHOT.app && typeof j.records === 'object';
+const isLegacySection = (sec) => (j) =>
+  !!j && j.app === SNAPSHOT.app && j.section === sec.id && typeof j.records === 'object';
+
+// 返回 { data: { kind:'split'|'single', files, records, savedAt } } / { data: null } / { error }
+async function davGetLegacy(dconf) {
+  const records = {};
+  let files = 0;
+  for (const sec of LEGACY_SPLIT_FILES) {
+    const r = await davGetJson(dconf, sec.file, isLegacySection(sec), { force: true });
+    if (r.error) return { error: r.error };
+    if (r.data) {
+      files += 1;
+      Object.assign(records, r.data.records || {});
+    }
+  }
+  if (files) return { data: { kind: 'split', files, records, savedAt: 0 } };
+
+  const single = await davGetJson(dconf, LEGACY_SINGLE_FILE, isLegacySingle, { force: true });
+  if (single.error) return { error: single.error };
+  if (!single.data) return { data: null };
+  return {
+    data: {
+      kind: 'single', files: 1,
+      records: single.data.records || {},
+      savedAt: Number(single.data.savedAt) || 0
+    }
+  };
+}
+
 async function snapshotRecords() {
   const units = await loadUnits();
   const out = {};
@@ -232,14 +285,16 @@ async function snapshotRecords() {
   return out;
 }
 
-async function applySnapshot(snap) {
+async function applySnapshot(snap, opt = {}) {
   const records = snap.records || {};
+  // 「云端没有就删本机」的作用域：整包快照覆盖全部数据段；
+  // 从旧格式迁移时只覆盖旧格式当年真正有的段（别把本机稍后读当成云端已删）。
+  const scoped = opt.scoped || isSnapshotKey;
   const before = await loadUnits();
-  // 全量语义：云端没有、本机多出来的键要删掉，否则「另一台删掉的收藏」在本机会复活。
-  await removeUnits(Object.keys(before).filter((k) => !(k in records)));
+  await removeUnits(Object.keys(before).filter((k) => scoped(k) && !(k in records)));
   let count = 0;
   for (const [k, rec] of Object.entries(records)) {
-    if (rec?.v == null) continue;
+    if (rec?.v == null || !isSnapshotKey(k)) continue;
     await saveUnit(k, rec);
     count += 1;
   }
@@ -266,14 +321,48 @@ export async function backupToCloud() {
   return { ok: true, count: Object.keys(records).length, savedAt };
 }
 
-/* 从网盘恢复：整包下载，覆盖本机。不判新旧、不弹窗（确认在 UI 层做）。 */
+/* 从网盘恢复：整包下载，覆盖本机。不判新旧、不弹窗（确认在 UI 层做）。
+   新快照不存在时退回读旧格式（1.5.1 分文件 / 1.5.0 单快照），恢复后转写成新快照。 */
 export async function restoreFromCloud() {
   resetDavCooldown();
   if (conf.mode !== 'snapshot') return { ok: false, reason: 'off' };
-  const snap = await davGetSnapshot(conf.webdav || {}, { force: true });
+  const dconf = conf.webdav || {};
+  const snap = await davGetSnapshot(dconf, { force: true });
   if (snap.error) return { ok: false, reason: snap.error };
-  if (!snap.data) return { ok: false, reason: 'empty' };
-  return applySnapshot(snap.data);
+  if (snap.data) return applySnapshot(snap.data);
+
+  const legacy = await davGetLegacy(dconf);
+  if (legacy.error) return { ok: false, reason: legacy.error };
+  if (!legacy.data) return { ok: false, reason: 'empty' };
+
+  const records = {};
+  for (const [k, rec] of Object.entries(legacy.data.records || {})) {
+    if (rec?.v != null && isSnapshotKey(k)) records[k] = rec;
+  }
+  if (!Object.keys(records).length) return { ok: false, reason: 'empty' };
+
+  const res = await applySnapshot(
+    { records, savedAt: legacy.data.savedAt || Date.now() },
+    { scoped: isLegacyScoped }
+  );
+  if (!res.ok) return res;
+
+  // 转成新格式写回：下次恢复直接读 fl-snapshot.json。旧文件不动，留作存档。
+  const savedAt = Date.now();
+  const put = await davPut(dconf, {
+    app: SNAPSHOT.app, kind: SNAPSHOT.kind, ver: SNAPSHOT.ver,
+    savedAt, appVer: appVersion(), records
+  });
+  if (!put.error) {
+    conf.lastSyncAt = savedAt;
+    await saveSyncConf(conf);
+  }
+  return {
+    ...res,
+    migrated: legacy.data.kind,
+    legacyFiles: legacy.data.files,
+    converted: !put.error
+  };
 }
 
 /* ---------- 连接测试 / 诊断 ---------- */
@@ -285,9 +374,23 @@ export async function testWebdav(dconf) {
   if (s.error) return { ok: false, reason: s.error };
   const w = await davProbe(dconf);
   if (!w.ok) return { ok: false, reason: w.error, canRead: true, canWrite: false };
+  if (!s.data) {
+    // 云端没有新快照时看一眼旧格式，别让老用户以为「备份没了」
+    const legacy = await davGetLegacy(dconf);
+    if (legacy.error) {
+      return { ok: true, canRead: true, canWrite: true, hasSnapshot: false, hasLegacy: false, legacyError: legacy.error };
+    }
+    if (legacy.data) {
+      return {
+        ok: true, canRead: true, canWrite: true,
+        hasSnapshot: false, hasLegacy: true,
+        legacyKind: legacy.data.kind, legacyFiles: legacy.data.files
+      };
+    }
+  }
   return {
     ok: true, canRead: true, canWrite: true,
-    hasSnapshot: !!s.data, savedAt: s.data?.savedAt || 0
+    hasSnapshot: !!s.data, hasLegacy: false, savedAt: s.data?.savedAt || 0
   };
 }
 

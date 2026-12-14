@@ -339,6 +339,23 @@ feature 改 state.data → persist() → saveData(data) → 逐单元比较 JSON
 3. **覆盖后重取天气**：天气城市藏在整段设置里，`renderAll()` 只回填输入框；恢复后要额外调 `refreshWeather()`，否则天气卡片停在旧城市直到 5 分钟轮询。
 4. **凭据不上云**：网盘密码明文存本机（`chrome.storage.local`），绝不写进快照。1.5.6 起连「清除凭证」按钮也删掉——用不上就不给出口，换网盘直接覆盖填写；底层 `clearWebdavCreds()` 保留，需要时可再接回 UI。明文是扩展环境的现实（无可信本地密钥），不假装加密。
 
+### 6.7 旧备份的迁移路径（1.5.8）
+
+1.5.1 的云端是四个分文件（`fl-settings.json` / `fl-sites.json` / `fl-todos.json` / `fl-feeds.json`），1.5.0 及更早是单文件 `firstlight-sync.json`，而 1.5.5 起只读写 `fl-snapshot.json`。中间缺了一段迁移，后果是：老用户升级后点「从网盘恢复」，只会看到「云端还没有备份」——数据其实还在网盘里，只是没人去读。
+
+`restoreFromCloud()` 现在按这个顺序找：
+
+1. `fl-snapshot.json` —— 新格式，命中就直接恢复，旧文件完全不参与；
+2. 四个分文件 —— 逐个读，合并 `records`，结果标记 `migrated: 'split'`；
+3. `firstlight-sync.json` —— 整包 `records`，标记 `migrated: 'single'`；
+4. 都没有 —— 返回 `empty`。
+
+迁移成功后按新格式写回一份 `fl-snapshot.json`（返回 `converted: true`），旧文件原样留在网盘当存档，不删不改。下次恢复走第 1 条，不会再迁移。
+
+**必须守住的约束：删除作用域。** 整包恢复会删掉「云端没有、本机多出来」的记录；但旧格式当年从没备份过稍后读、日历缓存、RSS 条目缓存，直接套用全量删除会把这些本机数据当成「云端已删」清空。所以 `applySnapshot()` 收了 `scoped` 参数：迁移路径传 `isLegacyScoped`，只对旧格式真正覆盖的八类键（设置 / Dock / 统计 / 分组索引 / 站点墓碑 / 分组分片 / 待办 / 订阅 + 日程）做删除判定。
+
+连接测试 `testWebdav()` 也会在「没有新快照」时看一眼旧格式，返回 `hasLegacy` / `legacyKind`，避免把「云端是旧备份」误报成「云端没有备份」。
+
 ---
 
 ## 7. 天气动效子系统（`features/weather.js`，1878 行）

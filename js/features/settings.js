@@ -322,7 +322,15 @@ async function pullFromRemote() {
   refreshWeather();
   syncConf = await loadSyncConf();
   paintSyncUI();
-  toast(`已从网盘恢复 ${res.count} 项数据`);
+  if (res.migrated) {
+    const from = res.migrated === 'split' ? '1.5.1 分文件备份' : '旧版单文件备份';
+    toast(
+      `已从${from}恢复 ${res.count} 项数据${res.converted ? '，并已转换成新快照' : '（转换失败，下次恢复会再迁移一次）'}`,
+      6000
+    );
+  } else {
+    toast(`已从网盘恢复 ${res.count} 项数据`);
+  }
 }
 
 /* 保存到网盘：整包覆盖云端那份。像 U 盘另存为一样，明确告诉用户云端会被替换。 */
