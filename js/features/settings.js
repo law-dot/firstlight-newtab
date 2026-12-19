@@ -322,7 +322,13 @@ async function pullFromRemote() {
   refreshWeather();
   syncConf = await loadSyncConf();
   paintSyncUI();
-  toast(`已从网盘恢复 ${res.count} 项数据`);
+  // 说清楚这份备份里有没有分组：老备份受单条 8KB 限制，分组段常常没存上去，
+  // 恢复后「城市回来了、标签页没回来」不是同步坏了，是那份备份当年没装进分组。
+  if (!res.hasGroups) {
+    toast('已从网盘恢复，但这份备份里没有分组数据（老版本受容量限制没存上）。当前显示的是默认分组。', 6500);
+  } else {
+    toast(`已从网盘恢复 ${res.count} 项数据 · ${res.groupsInSnap} 个分组`, 4500);
+  }
 }
 
 /* 保存到网盘：整包覆盖云端那份。像 U 盘另存为一样，明确告诉用户云端会被替换。 */

@@ -20,7 +20,7 @@ import {
   loadSyncConf,
   saveSyncConf
 } from './store.js';
-import { SNAPSHOT, isSnapshotKey, sectionKey } from './schema.js';
+import { SNAPSHOT, isSnapshotKey, sectionKey, GROUP_INDEX_KEY } from './schema.js';
 
 const SNAP_FILE = SNAPSHOT.file;
 const encoder = new TextEncoder();
@@ -245,7 +245,15 @@ async function applySnapshot(snap) {
   conf.lastSyncAt = Date.now();
   await saveSyncConf(conf);
   if (remoteListener) remoteListener();
-  return { ok: true, count };
+  // 让 UI 能说清楚「这份备份里到底有没有分组」：老备份受 8KB 限制，
+  // 分组段常常没存上去，恢复后城市回来了但分组回落默认，用户会以为同步坏了。
+  // 兼容两种格式：ver3 整段 monk.groups.v1、ver2 分片 monk.groupidx.v1 + group.<id>。
+  const groupsRec = records[sectionKey('groups')];
+  const idxRec = records[GROUP_INDEX_KEY];
+  const flatCount = Array.isArray(groupsRec?.v) ? groupsRec.v.length : 0;
+  const shardCount = Array.isArray(idxRec?.v) ? idxRec.v.length : 0;
+  const groupsInSnap = Math.max(flatCount, shardCount);
+  return { ok: true, count, hasGroups: groupsInSnap > 0, groupsInSnap };
 }
 
 /* 保存到网盘：整包上传，覆盖云端那份。不读、不比对、不判新旧。 */

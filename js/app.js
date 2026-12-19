@@ -165,8 +165,19 @@ function bind() {
 
   // 首次使用：动画式分步引导（走完写 onboardedV，之后不再自动弹）。
   // 详细说明仍在设置右上角的问号里，随时可看。
+  // 1.6.1：引导层 z-index 高于设置抽屉、pointer-events 铺满全屏，弹出时会吞掉
+  // 用户正在进行的点击（填网盘账号、导入收藏夹、从网盘恢复都点不动）。
+  // 若到点用户已经在操作（抽屉/对话框打开、页面在后台），就跳过这次自动引导，
+  // 下次打开新标签页再弹——绝不打断正在进行的操作。
   if (shouldTour(state.data.settings)) {
-    setTimeout(() => startTour(VERSION), 700);
+    setTimeout(() => {
+      const busy = document.body.classList.contains('drawer-open')
+        || document.body.classList.contains('editing')
+        || (typeof document.querySelector === 'function' && document.querySelector('dialog[open]'))
+        || document.visibilityState === 'hidden';
+      if (busy) return; // 本页跳过；onboardedV 没写，下次仍会提示
+      startTour(VERSION);
+    }, 700);
   }
   // 版本更新检查：等首屏稳定再发请求，失败静默（离线、被墙、限流都不打扰）
   setTimeout(() => checkUpdateOnStart(VERSION), 6000);
@@ -416,11 +427,17 @@ function greetOf(h) {
 
 /* ================= 渲染 ================= */
 /* 比对签名：抹掉纯缓存时间戳（不影响显示的字段），避免「没变的东西」
-   被当成变化触发整页重绘。目前只有 wallpaper.online.fetchedAt。 */
+   被当成变化触发整页重绘。
+   1.4.2 只抹了 wallpaper.online.fetchedAt；1.6.1 补上 weather.fetchedAt ——
+   天气每 5 分钟抓一次就写新时间戳，经 storage.onChanged → remoteListener →
+   renderAll 触发整页重建（卡片 + favicon <img> 全部重来），表现为「图标一直闪」，
+   还会反复请求 favicon、把浏览器扩展缓存目录撑大。天气卡片的更新走 renderWeather，
+   不需要整页重绘，所以这里把它的抓取时刻当缓存抹平。 */
 function normSig(data) {
   try {
     const c = JSON.parse(JSON.stringify(data));
     if (c.settings?.wallpaper?.online) c.settings.wallpaper.online.fetchedAt = 0;
+    if (c.settings?.weather) c.settings.weather.fetchedAt = 0;
     return JSON.stringify(c);
   } catch {
     return JSON.stringify(data);
@@ -432,7 +449,9 @@ function normSig(data) {
    重复调用就是肉眼可见的闪 —— 1.4.2 报的「图标闪 / 选项闪」正源于此。 */
 let renderSig = '';
 export function renderAll() {
-  const sig = JSON.stringify([state.data, state.activeGroupId, state.editMode]);
+  // 用 normSig（抹平抓取时间戳）而不是原始 JSON —— 否则天气/壁纸缓存一更新，
+  // 守卫就判「变了」，把卡片和 favicon 全部重建一遍（1.6.1 修图标闪 + 缓存膨胀）。
+  const sig = JSON.stringify([normSig(state.data), state.activeGroupId, state.editMode]);
   if (sig === renderSig) return;
   renderSig = sig;
   if (!state.data.groups.some((g) => g.id === state.activeGroupId)) {
