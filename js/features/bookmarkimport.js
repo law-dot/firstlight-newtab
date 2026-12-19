@@ -9,9 +9,8 @@ import { renderAll } from '../app.js';
 
 const MAX_TITLE = 20;
 const MAX_GROUP_NAME = 12;
-// 单个分组能安全同步的上限：storage.sync 单条 8KB ≈ 49 个站点，
-// 超了整组不同步（见 sync.js pushRecords）。导入时按 40 个一组拆开留余量。
-const SAFE_GROUP_SITES = 40;
+// 1.6.0：存储已整段化（chrome.storage.local + unlimitedStorage，无单条大小上限），
+// 一个大文件夹直接导入为一个分组，不再按 40 个硬拆。整包快照也装得下。
 
 let lastImport = null; // 上一次导入的结果，撤销用
 
@@ -97,54 +96,6 @@ export function urlKey(raw) {
   }
 }
 
-/* ---------- 大文件夹智能拆分 ----------
-   收藏夹全堆在默认文件夹里是常态，一个组塞几百个站点既看不过来，
-   也撞同步单条上限。拆法：同域名的排一起（大头域名在前，长尾按字母序），
-   再按 SAFE_GROUP_SITES 切块——切块边界尽量落在域名交界，同一批里
-   站点尽量是「一家」的。首组沿用原文件夹名，后续加序号。 */
-function splitSites(sites, baseName) {
-  if (sites.length <= SAFE_GROUP_SITES) return [{ name: baseName, sites }];
-  const byHost = new Map();
-  for (const s of sites) {
-    let h = '';
-    try {
-      h = new URL(s.url).host.replace(/^www\./, '');
-    } catch {
-      /* 拿不到 host 的归入长尾 */
-    }
-    if (!byHost.has(h)) byHost.set(h, []);
-    byHost.get(h).push(s);
-  }
-  const clusters = [...byHost.entries()]
-    .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
-    .map(([, list]) => list);
-  const chunks = [];
-  let cur = [];
-  for (const cluster of clusters) {
-    if (cluster.length > SAFE_GROUP_SITES) {
-      // 单个域名自己就超了，只能硬切
-      if (cur.length) {
-        chunks.push(cur);
-        cur = [];
-      }
-      for (let i = 0; i < cluster.length; i += SAFE_GROUP_SITES) {
-        chunks.push(cluster.slice(i, i + SAFE_GROUP_SITES));
-      }
-      continue;
-    }
-    if (cur.length + cluster.length > SAFE_GROUP_SITES) {
-      chunks.push(cur);
-      cur = [];
-    }
-    cur = cur.concat(cluster);
-  }
-  if (cur.length) chunks.push(cur);
-  return chunks.map((chunk, i) => ({
-    name: i === 0 ? baseName : `${baseName} ${i + 1}`,
-    sites: chunk
-  }));
-}
-
 function titleOf(raw, url) {
   const t = String(raw || '').replace(/\s+/g, ' ').trim();
   return (t || hostOf(url)).slice(0, MAX_TITLE);
@@ -186,8 +137,7 @@ export async function openImportDialog() {
   const total = usable.reduce((n, p) => n + p.items.length, 0);
   const nGroups = state.data.groups.length;
   $('#importSummary').textContent =
-    `找到 ${usable.length} 个文件夹、${total} 个书签。勾选的文件夹会各建一个分组，已有的网站不会重复添加。` +
-    `超过 ${SAFE_GROUP_SITES} 个的文件夹会按同域名就近自动拆成多个分组，保证每组都能正常同步。`;
+    `找到 ${usable.length} 个文件夹、${total} 个书签。勾选的文件夹会各建一个分组，已有的网站不会重复添加。`;
   $('#importHint').textContent = nGroups
     ? `当前已有 ${nGroups} 个分组，导入的分组会排在后面。`
     : '';
@@ -207,8 +157,7 @@ export async function openImportDialog() {
 
     const count = document.createElement('span');
     count.className = 'import-count';
-    const parts = Math.ceil(folder.items.length / SAFE_GROUP_SITES);
-    count.textContent = `${folder.items.length} 个${parts > 1 ? ` · 约拆 ${parts} 组` : ''}`;
+    count.textContent = `${folder.items.length} 个`;
 
     row.append(cb, name, count);
     list.append(row);
@@ -259,14 +208,12 @@ export function importSelected() {
       sites.push({ id: uid(), title: titleOf(item.title, url), url, icon: '', desc: '', autoDesc: '' });
     }
     if (!sites.length) continue;
-    // 超过安全上限的文件夹自动拆成多个分组
-    for (const part of splitSites(sites, folder.name)) {
-      const group = { id: uid(), name: uniqueName(part.name, usedNames), sites: part.sites };
-      usedNames.add(group.name);
-      state.data.groups.push(group);
-      created.push(group);
-      added += part.sites.length;
-    }
+    // 1.6.0：一个文件夹 = 一个分组，不再按大小硬拆（无 8KB 限制）
+    const group = { id: uid(), name: uniqueName(folder.name, usedNames), sites };
+    usedNames.add(group.name);
+    state.data.groups.push(group);
+    created.push(group);
+    added += sites.length;
   }
 
   if (!added) {

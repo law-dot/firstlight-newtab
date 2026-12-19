@@ -9,11 +9,10 @@
 //     恢复 = 整包覆盖本机。不做任何合并、不逐条比对。
 //   - 凭据（地址/账号/应用密码）只存本机、明文，一键可清；不进快照、不上云。
 //
-// 云端文件：{ app, kind:'snapshot', ver:2, savedAt, appVer, records }
+// 云端文件：{ app, kind:'snapshot', ver:3, savedAt, appVer, records }
+// ver 3（1.6.0）= 数据整段化；ver 2 的老快照仍可恢复，apply 后自动迁移分片。
 // savedAt 只用于面板显示「这份备份什么时候存的」，不参与任何判断。
 import {
-  GROUP_INDEX_KEY,
-  GROUP_PREFIX,
   externalLocalKeys,
   loadUnits,
   saveUnit,
@@ -375,9 +374,11 @@ function summarizeUnits(records) {
   for (const [k, rec] of Object.entries(records || {})) {
     s.records += 1;
     try { s.bytes += encoder.encode(JSON.stringify(rec)).length + k.length; } catch { /* 忽略 */ }
-    if (k.startsWith(GROUP_PREFIX) && k !== GROUP_INDEX_KEY) {
-      s.groups += 1;
-      s.sites += (rec?.v?.sites || []).length;
+    // 1.6.0：groups 整段一条，分组数 = 数组长度，站点数累加各组
+    if (k === sectionKey('groups')) {
+      const gs = Array.isArray(rec?.v) ? rec.v : [];
+      s.groups = gs.length;
+      for (const g of gs) s.sites += (g?.sites || []).length;
     } else if (k === sectionKey('todos')) s.todos = (rec?.v || []).length;
     else if (k === sectionKey('events')) s.events = (rec?.v || []).length;
     else if (k === sectionKey('feeds')) s.feeds = (rec?.v || []).length;

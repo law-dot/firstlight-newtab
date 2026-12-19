@@ -18,16 +18,22 @@ export const SNAPSHOT = Object.freeze({
   app: 'firstlight',
   kind: 'snapshot',
   file: 'fl-snapshot.json',
-  ver: 2
+  // 1.6.0：数据整段化，快照里 groups 由「索引+N 分片」变成一条 monk.groups.v1。
+  // 恢复仍兼容 ver 2 的老快照（含分片）——apply 后 loadData 会自动迁移成整段。
+  ver: 3
 });
 
 /* ================= 存储键 ================= */
-// 11 类进快照的键：settings + groups（索引 + 每组一条）+ 站点墓碑 + 8 个简单段。
-// simple=true 表示它是「一段一条记录」且进 loadSections() 的逻辑视图。
+/* 1.6.0 起：放弃 storage.sync 后不再有单条 8KB 限额，数据整段存储。
+   9 段数据各存一条记录、全部进快照；groups 也不例外——整段一个数组，
+   不再按 id 分片、不再需要索引、不再需要墓碑。整包备份/恢复模型下，
+   删除传播靠「云端没有的键整包删掉」，墓碑机制没有存在意义。
+
+   老版本（≤1.5.7）的 groupidx/group.<id>/sitetombs 仅用于一次性迁移：
+   读出来合并成整段后删除，见 store.js 的 migrateShardsToGroups()。 */
 export const DATA_SECTIONS = Object.freeze([
   { name: 'settings', key: 'monk.settings.v1', shape: 'record', simple: true, snapshot: true, label: '设置 / 开关 / 运行缓存' },
-  { name: 'groups', key: 'monk.groupidx.v1', shape: 'shard', prefix: 'monk.group.', simple: false, snapshot: true, label: '收藏标签页（分组 + 站点）' },
-  { name: 'sitetombs', key: 'monk.sitetombs.v1', shape: 'record', simple: false, snapshot: true, label: '站点删除墓碑' },
+  { name: 'groups', key: 'monk.groups.v1', shape: 'record', simple: true, snapshot: true, label: '收藏标签页（分组 + 站点）' },
   { name: 'todos', key: 'monk.todos.v1', shape: 'record', simple: true, snapshot: true, label: '待办' },
   { name: 'dock', key: 'monk.dock.v1', shape: 'record', simple: true, snapshot: true, label: '手动 Dock' },
   { name: 'events', key: 'monk.events.v1', shape: 'record', simple: true, snapshot: true, label: '日历日程' },
@@ -37,16 +43,16 @@ export const DATA_SECTIONS = Object.freeze([
   { name: 'stats', key: 'monk.stats.v1', shape: 'record', simple: true, snapshot: true, label: '站点点击统计' }
 ]);
 
+// 迁移专用键：老版本的分组分片 / 墓碑，读一次合并后删除，不再产生。
 export const GROUP_INDEX_KEY = 'monk.groupidx.v1';
 export const GROUP_PREFIX = 'monk.group.';
 export const GROUP_SUFFIX = '.v1';
 export const SITE_TOMBS_KEY = 'monk.sitetombs.v1';
 export const LEGACY_DATA_KEY = 'monk.data.v1';
-export const LEGACY_GROUPS_KEY = 'monk.groups.v1';
 export const MIGRATE_BACKUP_KEY = 'monk.migrate.backup.v1';
 
 export const SIMPLE_SECTIONS = Object.freeze(DATA_SECTIONS.filter((s) => s.simple).map((s) => s.name));
-export const SECTIONS = Object.freeze(['settings', 'groups', ...SIMPLE_SECTIONS.slice(1)]);
+export const SECTIONS = SIMPLE_SECTIONS;
 
 const SECTION_BY_NAME = new Map(DATA_SECTIONS.map((s) => [s.name, s]));
 export function sectionKey(name) {
@@ -56,11 +62,9 @@ export const groupKey = (id) => `${GROUP_PREFIX}${id}${GROUP_SUFFIX}`;
 export const idFromGroupKey = (key) => String(key).slice(GROUP_PREFIX.length).replace(/\.v1$/, '');
 
 const SNAPSHOT_KEY_SET = new Set(DATA_SECTIONS.filter((s) => s.snapshot).map((s) => s.key));
-// 判断一条 storage 记录进不进快照的唯一口径。分组分片按前缀动态匹配。
+// 判断一条 storage 记录进不进快照的唯一口径：9 段整段键，其余（本机键 / 迁移残留）一律不进。
 export function isSnapshotKey(key) {
-  return SNAPSHOT_KEY_SET.has(key) || (
-    String(key).startsWith(GROUP_PREFIX) && String(key).endsWith(GROUP_SUFFIX)
-  );
+  return SNAPSHOT_KEY_SET.has(key);
 }
 export const isEngineKey = isSnapshotKey;
 
@@ -72,9 +76,10 @@ export const LOCAL_KEYS = Object.freeze([
   { key: 'monk.pendingreads.v1', label: '弹窗稍后读的瞬态队列', reason: '同上' },
   { key: 'monk.feedcache.v1', label: 'RSS 条目缓存', reason: '各机自己重抓即可' },
   { key: 'monk.cloudpre.v1', label: '覆盖前快照（撤销票据）', reason: '1.5.5 撤销功能已删，残留键' },
-  { key: 'monk.migrate.backup.v1', label: '旧版分片迁移备份', reason: '一次性人工回捞用' },
+  { key: MIGRATE_BACKUP_KEY, label: '旧版迁移备份', reason: '一次性人工回捞用' },
   { key: LEGACY_DATA_KEY, label: '1.4.1 前的单 blob', reason: '迁完即删，残留无害' },
-  { key: LEGACY_GROUPS_KEY, label: '分片前的单条分组记录', reason: '迁完即删，残留无害' }
+  { key: GROUP_INDEX_KEY, label: '老版分组索引', reason: '1.6.0 整段化后迁完即删' },
+  { key: SITE_TOMBS_KEY, label: '老版删除墓碑', reason: '整包备份下删除靠整包替换，墓碑迁完即删' }
 ]);
 
 /* ================= settings 段字段字典 =================
@@ -120,6 +125,9 @@ export const SETTINGS_FIELDS = Object.freeze([
   // —— 复合对象 / 运行缓存 ——
   { path: 'wallpaper.type', label: '壁纸类型', category: 'toggle', type: 'enum', default: 'online', values: ['color', 'preset', 'image', 'online'] },
   { path: 'wallpaper.value', label: '壁纸值（颜色 / 预设 id / 图片地址）', category: 'input', type: 'text', default: '' },
+  // 用户上传的自定义壁纸：压缩后的 JPEG dataURL，随设置段整包进快照（1.6.0）。
+  // 在线壁纸仍走 IndexedDB 缓存，不占这里；只有 type='image' 才用这份数据。
+  { path: 'wallpaper.data', label: '自定义壁纸图片（dataURL，随快照备份）', category: 'input', type: 'text', default: '' },
   { path: 'wallpaper.blur', label: '壁纸模糊半径（px）', category: 'toggle', type: 'number', default: 12, min: 0, max: 40, integer: true, ui: { id: '#blurRange', control: 'value' } },
   { path: 'wallpaper.online', label: '当前在线图信息（运行缓存）', category: 'cache', type: 'any', default: undefined },
   { path: 'weather', label: '天气抓取结果（运行缓存）', category: 'cache', type: 'any', default: null },

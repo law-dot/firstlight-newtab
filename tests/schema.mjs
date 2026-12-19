@@ -18,7 +18,7 @@ const ok = (name, cond, extra = '') => {
 };
 
 console.log('[1] 字典自身完整');
-ok('字段数覆盖 DATA.md（41 项）', SETTINGS_FIELDS.length === 41, String(SETTINGS_FIELDS.length));
+ok('字段数覆盖 DATA.md（42 项，1.6.0 +壁纸 dataURL）', SETTINGS_FIELDS.length === 42, String(SETTINGS_FIELDS.length));
 ok('路径唯一', FIELD_BY_PATH.size === SETTINGS_FIELDS.length);
 ok('每项都有中文名 / 归属 / 类型', SETTINGS_FIELDS.every((f) =>
   f.path && f.label && ['input', 'toggle', 'state', 'cache'].includes(f.category) && f.type));
@@ -79,17 +79,20 @@ ok('getByPath 读深层字段', getByPath({ pomodoro: { work: 30 } }, 'pomodoro.
 ok('缺路径不抛错', getByPath({}, 'wallpaper.online.url') === undefined);
 
 console.log('[5] 存储键与快照边界');
-ok('快照协议与 DATA.md 一致', SNAPSHOT.app === 'firstlight' && SNAPSHOT.kind === 'snapshot' &&
-  SNAPSHOT.file === 'fl-snapshot.json' && SNAPSHOT.ver === 2);
-ok('10 条显式记录 + 分组分片 = 11 类键', DATA_SECTIONS.length === 10);
-ok('简单段顺序不变', SIMPLE_SECTIONS.join(',') === 'settings,todos,dock,events,feeds,calfeeds,reading,stats');
+ok('快照协议与 DATA.md 一致（ver 3 整段化）', SNAPSHOT.app === 'firstlight' && SNAPSHOT.kind === 'snapshot' &&
+  SNAPSHOT.file === 'fl-snapshot.json' && SNAPSHOT.ver === 3);
+ok('9 段整段记录（groups 进 SIMPLE_SECTIONS）', DATA_SECTIONS.length === 9);
+ok('9 段顺序不变', SIMPLE_SECTIONS.join(',') === 'settings,groups,todos,dock,events,feeds,calfeeds,reading,stats');
 ok('逻辑段顺序不变', SECTIONS.join(',') === 'settings,groups,todos,dock,events,feeds,calfeeds,reading,stats');
-ok('sectionKey 从字典派生', sectionKey('settings') === 'monk.settings.v1' && sectionKey('reading') === 'monk.reading.v1');
-ok('groupKey / idFromGroupKey 对称', idFromGroupKey(groupKey('abc')) === 'abc');
-ok('11 类键都进快照', DATA_SECTIONS.every((s) => isSnapshotKey(s.key)) && isSnapshotKey(groupKey('abc')));
+ok('sectionKey 从字典派生', sectionKey('settings') === 'monk.settings.v1' && sectionKey('groups') === 'monk.groups.v1');
+ok('groupKey / idFromGroupKey 对称（迁移用）', idFromGroupKey(groupKey('abc')) === 'abc');
+ok('9 类整段键都进快照', DATA_SECTIONS.every((s) => isSnapshotKey(s.key)));
+ok('老分片键不再进快照', !isSnapshotKey('monk.groupidx.v1') && !isSnapshotKey('monk.group.abc.v1') && !isSnapshotKey('monk.sitetombs.v1'));
 ok('本机键一律不进快照', LOCAL_KEYS.every((k) => !isSnapshotKey(k.key)));
 ok('其它本机瞬态键也不进快照', !isSnapshotKey('monk.feedcache.v1') && !isSnapshotKey('monk.pendingadds.v1'));
 ok('其它段条目清单齐全', Object.keys(ITEM_FIELDS).length === 9);
+ok('自定义壁纸 dataURL 登记在字典里', FIELD_BY_PATH.get('wallpaper.data')?.category === 'input' &&
+  settingsDefaults().wallpaper.data === '');
 
 console.log('[6] UI 控件 id 与 newtab.html 对齐');
 const html = fs.readFileSync(new URL('../newtab.html', import.meta.url), 'utf8');

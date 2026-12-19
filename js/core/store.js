@@ -2,8 +2,8 @@
 // 数据字段 / 存储键 / 快照边界定义在 js/core/schema.js（DATA.md 的可执行版本），
 // 本文件只负责读写、迁移与落盘，不再重复写一份字段清单。
 import {
-  SECTIONS, SIMPLE_SECTIONS, GROUP_INDEX_KEY, GROUP_PREFIX, SITE_TOMBS_KEY,
-  LEGACY_DATA_KEY as LEGACY_KEY, LEGACY_GROUPS_KEY, MIGRATE_BACKUP_KEY,
+  SECTIONS, SIMPLE_SECTIONS, GROUP_INDEX_KEY, GROUP_PREFIX, GROUP_SUFFIX, SITE_TOMBS_KEY,
+  LEGACY_DATA_KEY as LEGACY_KEY, MIGRATE_BACKUP_KEY,
   sectionKey, groupKey, idFromGroupKey, isEngineKey,
   settingsDefaults, normalizeSettings
 } from './schema.js';
@@ -16,8 +16,9 @@ const DB_NAME = 'monk';
 const DB_STORE = 'files';
 const SYNC_CONF_KEY = 'monk.syncconf.v1'; // 同步配置只存本机，永不参与同步
 
-/* 分组分片：monk.groupidx.v1 存 id 有序列表，monk.group.<id>.v1 存单条分组。
-   删除分组 = 索引去掉 id + 删那条记录。卡片墓碑独立一条，不塞进分组。 */
+/* 1.6.0 起分组整段存储：monk.groups.v1 一条记录存整个分组数组。
+   老版本的 groupidx / group.<id> / sitetombs 只在 loadData 里做一次性迁移，
+   合并成整段后删除。删除传播靠整包快照替换，不需要墓碑。 */
 
 const hasExt = typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local;
 
@@ -297,65 +298,18 @@ async function kvRemove(keys) {
 }
 
 /* ---------- 存储记录层：同步引擎的数据通路 ----------
-   一条「记录」= 一个带 updatedAt 的键，是同步合并的最小单位。
-   简单段一段一条；groups 一个分组一条 + 一条索引。 */
-// 每条记录最近一次落盘的 JSON，用于变更检测：没变的不写、updatedAt 不动
+   1.6.0 起：9 段各一条记录、整段存储。一条记录 = { v, updatedAt }。
+   lastJSON 做变更检测：没变的不写、updatedAt 不动。
+   没有分片 / 索引 / 墓碑 —— 整包备份模型下删除传播靠「云端没有的键整包删掉」。 */
 const lastJSON = {};       // sectionName → JSON
-const lastGroupJSON = {};  // groupId → JSON
-let lastGroupIdxJSON = null;
-
-// 分组墓碑 { id: 删除时间 }。没有它，「A 机删掉的分组」在 B 机上会永远复活；
-// 有了它，合并索引时可以确定「这个 id 是真被删了」而不是「对面还没收到」。
-let groupTombs = {};
-// 卡片墓碑 { siteId: 删除时间 }。语义与分组墓碑相同，粒度到单张卡片。
-let siteTombs = {};
-let lastSiteTombsJSON = null;
-
-const TOMB_MAX = 60;              // 墓碑上限，超出丢最旧的（删 60 个分组的人都少见）
-const SITE_TOMB_MAX = 100;        // 卡片墓碑上限。100 条 ≈ 5KB，给浏览器同步 8KB 单条限额留余量
-const TOMB_TTL = 90 * 86400000;   // 90 天前的墓碑没有意义了
-
-function prunedTombs(tombs, max = TOMB_MAX) {
-  const now = Date.now();
-  const list = Object.entries(tombs || {})
-    .map(([id, ts]) => [id, Number(ts) || 0])
-    .filter(([, ts]) => now - ts < TOMB_TTL)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, max);
-  return Object.fromEntries(list);
-}
+const lastStamp = Object.create(null); // key → 本页已知的最新 updatedAt（乐观锁基准）
 
 function remember(data) {
   for (const s of SIMPLE_SECTIONS) lastJSON[s] = JSON.stringify(data[s]);
-  for (const id of Object.keys(lastGroupJSON)) delete lastGroupJSON[id];
-  const ids = [];
-  for (const g of data.groups || []) {
-    ids.push(g.id);
-    lastGroupJSON[g.id] = JSON.stringify(g);
-    delete groupTombs[g.id]; // 这个 id 还活着，墓碑作废
-  }
-  lastGroupIdxJSON = indexSignature(ids);
 }
 
-const indexSignature = (ids, tombs = groupTombs) =>
-  JSON.stringify({ v: ids, d: prunedTombs(tombs) });
-
-// 单条记录的缓存同步（同步拉回远端数据时用，避免下次保存又整段重写）
+// 单条记录的缓存同步（从网盘恢复时直接落盘，避免下次保存又整段重写）
 function cacheUnit(key, value) {
-  if (key === GROUP_INDEX_KEY) {
-    groupTombs = prunedTombs(value?.d || {});
-    lastGroupIdxJSON = indexSignature((value?.v || []).map(String));
-    return;
-  }
-  if (key === SITE_TOMBS_KEY) {
-    siteTombs = prunedTombs(value?.v || {}, SITE_TOMB_MAX);
-    lastSiteTombsJSON = JSON.stringify(siteTombs);
-    return;
-  }
-  if (key.startsWith(GROUP_PREFIX)) {
-    lastGroupJSON[idFromGroupKey(key)] = JSON.stringify(value);
-    return;
-  }
   const s = SIMPLE_SECTIONS.find((name) => sectionKey(name) === key);
   if (s) lastJSON[s] = JSON.stringify(value);
 }
@@ -374,73 +328,35 @@ async function kvAll() {
   return out;
 }
 
-// 索引键丢失时的兜底：扫描前缀还原分组 id 列表，避免索引损坏直接丢全部分组
-async function scanGroupIds() {
-  const all = await kvAll();
-  return Object.keys(all)
-    .filter((k) => k.startsWith(GROUP_PREFIX) && k.endsWith('.v1'))
-    .map(idFromGroupKey);
-}
-
 /* 判定 local 区的存储变更里，哪些不是本页自己写的。
    chrome.storage.onChanged 对「写入者自己」也会触发（广播给所有扩展页面），
    不过滤回声的话，本页每次保存都会引发一次无意义的重载。
    判定依据就是写入缓存：值内容与最近一次落盘的 JSON 一致 → 自己写的回声。
-   删除事件（newValue 缺席）无法与缓存比对（缓存已随删除清掉），一律视为外部 ——
-   误判的代价只是一次幂等的重载，不会形成回环（重载本身不写存储）。
-   只认本引擎管理的键；feedcache 等旁路写入不在此列，不打扰页面。 */
+   删除事件（newValue 缺席）无法与缓存比对，一律视为外部 ——
+   误判的代价只是一次幂等的重载，不会形成回环（重载本身不写存储）。 */
 export function externalLocalKeys(changes) {
   const ext = [];
   for (const [key, ch] of Object.entries(changes || {})) {
     const nv = ch?.newValue;
     if (!nv) {
-      if (isEngineKey(key)) ext.push(key); // 删除：只有引擎的键才值得我们重载
-      continue;
-    }
-    const vj = JSON.stringify(nv.v);
-    if (key === GROUP_INDEX_KEY) {
-      if (JSON.stringify({ v: nv.v, d: nv.d }) !== lastGroupIdxJSON) ext.push(key);
-      continue;
-    }
-    if (key === SITE_TOMBS_KEY) {
-      if (vj !== lastSiteTombsJSON) ext.push(key);
-      continue;
-    }
-    if (key.startsWith(GROUP_PREFIX)) {
-      if (vj !== lastGroupJSON[idFromGroupKey(key)]) ext.push(key);
+      if (isEngineKey(key)) ext.push(key);
       continue;
     }
     const s = SIMPLE_SECTIONS.find((name) => sectionKey(name) === key);
-    if (s && vj !== lastJSON[s]) ext.push(key);
+    if (s && JSON.stringify(nv.v) !== lastJSON[s]) ext.push(key);
   }
   return ext;
 }
 
-// 读全部本地记录 { 'monk.settings.v1': {v,updatedAt}, 'monk.group.<id>.v1': {...}, ... }
+// 读全部本地记录 { 'monk.settings.v1': {v,updatedAt}, 'monk.groups.v1': {...}, ... }
 export async function loadUnits() {
-  const got = await kvGet([...SIMPLE_SECTIONS.map(sectionKey), GROUP_INDEX_KEY, SITE_TOMBS_KEY]);
+  const keys = SIMPLE_SECTIONS.map(sectionKey);
+  const got = await kvGet(keys);
   const units = {};
   for (const s of SIMPLE_SECTIONS) {
     const rec = got[sectionKey(s)];
     if (rec) units[sectionKey(s)] = rec;
   }
-
-  let ids = Array.isArray(got[GROUP_INDEX_KEY]?.v) ? got[GROUP_INDEX_KEY].v.map(String) : null;
-  if (!ids) {
-    // 索引丢了但分组记录还在：扫前缀还原，顺手把索引补回去，避免下次又扫一遍
-    ids = await scanGroupIds();
-    if (ids.length) await kvSet({ [GROUP_INDEX_KEY]: { v: ids, d: {}, updatedAt: 0 } });
-  }
-  if (ids.length) {
-    const recs = await kvGet(ids.map(groupKey));
-    for (const id of ids) {
-      const rec = recs[groupKey(id)];
-      if (rec) units[groupKey(id)] = rec;
-    }
-  }
-  if (got[GROUP_INDEX_KEY]) units[GROUP_INDEX_KEY] = got[GROUP_INDEX_KEY];
-  else if (ids.length) units[GROUP_INDEX_KEY] = { v: ids, updatedAt: 0 }; // 自愈：重建索引
-  if (got[SITE_TOMBS_KEY]) units[SITE_TOMBS_KEY] = got[SITE_TOMBS_KEY];
   return units;
 }
 
@@ -448,11 +364,7 @@ export function unitKeyOf(section) {
   return sectionKey(section);
 }
 
-export function isGroupUnit(key) {
-  return key.startsWith(GROUP_PREFIX) || key === GROUP_INDEX_KEY;
-}
-
-// 写单条记录（同步拉回远端数据时直接落盘）
+// 写单条记录（从网盘恢复时直接落盘）
 export async function saveUnit(key, rec) {
   if (!key || !rec) return;
   await kvSet({ [key]: rec });
@@ -460,160 +372,110 @@ export async function saveUnit(key, rec) {
   noteStamp(key, rec.updatedAt);
 }
 
-// 删除单条记录（索引裁掉分组后清理残留）
 export async function removeUnit(key) {
   await kvRemove([key]);
   delete lastStamp[key];
-  if (key.startsWith(GROUP_PREFIX)) delete lastGroupJSON[idFromGroupKey(key)];
-  if (key === GROUP_INDEX_KEY) lastGroupIdxJSON = null;
 }
 
-// 批量删除（墓碑清理用，一次 kvRemove 而不是 N 次）
+// 批量删除（恢复时清掉本机多出来的记录，一次 kvRemove 而不是 N 次）
 export async function removeUnits(keys) {
   const list = (keys || []).filter(Boolean);
   if (!list.length) return 0;
   await kvRemove(list);
-  for (const key of list) {
-    delete lastStamp[key];
-    if (key.startsWith(GROUP_PREFIX)) delete lastGroupJSON[idFromGroupKey(key)];
-  }
+  for (const key of list) delete lastStamp[key];
   return list.length;
 }
 
-function groupsFromUnits(units) {
-  const idx = units[GROUP_INDEX_KEY];
-  const ids = Array.isArray(idx?.v) ? idx.v.map(String) : [];
-  // 卡片墓碑在读取时过滤：被删的卡即使从云端拉回旧分组也不显示。
-  // 存储里的原始记录不动（同步合并需要原样），只在渲染视图这一层挡住。
-  const tombs = siteTombs && Object.keys(siteTombs).length ? siteTombs : null;
-  const strip = (g) => {
-    if (!tombs || !Array.isArray(g?.sites)) return g;
-    const sites = g.sites.filter((s) => s && s.id && !tombs[String(s.id)]);
-    return sites.length === g.sites.length ? g : { ...g, sites };
-  };
-  const out = [];
-  const seen = new Set();
-  for (const id of ids) {
-    const rec = units[groupKey(id)];
-    if (rec?.v) {
-      out.push(strip(rec.v));
-      seen.add(id);
-    }
-  }
-  // 索引外还有记录（索引半途损坏）：补进来，宁可多显示也不能丢
-  for (const [k, rec] of Object.entries(units)) {
-    if (!k.startsWith(GROUP_PREFIX) || rec?.v == null) continue;
-    const id = idFromGroupKey(k);
-    if (!seen.has(id)) out.push(strip(rec.v));
-  }
-  return out;
-}
-
-// 读全部分段（逻辑视图）{ settings: {v,updatedAt}|null, groups: {v:[...],updatedAt}|null, ... }
+// 读全部分段（逻辑视图）——1.6.0 起所有段形状一致，groups 不再特殊处理
 export async function loadSections() {
   const units = await loadUnits();
-  groupTombs = prunedTombs(units[GROUP_INDEX_KEY]?.d || {});
-  siteTombs = prunedTombs(units[SITE_TOMBS_KEY]?.v || {}, SITE_TOMB_MAX);
-  lastSiteTombsJSON = JSON.stringify(siteTombs);
   const out = {};
   for (const s of SIMPLE_SECTIONS) out[s] = units[sectionKey(s)] || null;
-
-  const groups = groupsFromUnits(units);
-  if (!groups.length) {
-    out.groups = null;
-    return out;
-  }
-  let stamp = units[GROUP_INDEX_KEY]?.updatedAt || 0;
-  for (const [k, rec] of Object.entries(units)) {
-    if (k.startsWith(GROUP_PREFIX)) stamp = Math.max(stamp, rec?.updatedAt || 0);
-  }
-  out.groups = { v: groups, updatedAt: stamp };
   return out;
 }
 
-function countGroups(groups) {
-  return {
-    g: (groups || []).length,
-    s: (groups || []).reduce((n, g) => n + (Array.isArray(g?.sites) ? g.sites.length : 0), 0)
-  };
-}
+/* ---------- 一次性迁移：老 groupidx + group.<id> 分片 → 一条 monk.groups.v1 ----------
+   仅当检测到老键时触发；整段化后这些键不再产生。迁移前整包备份到
+   monk.migrate.backup.v1，任一步失败都回滚，绝不静默丢数据。
+   卡片墓碑在迁移时应用一次（把已删的卡从数组里剔掉），随后墓碑键也删除。 */
+async function migrateShardsToGroups() {
+  const probe = await kvGet([GROUP_INDEX_KEY, SITE_TOMBS_KEY]);
+  const all = await kvAll();
+  const shardKeys = Object.keys(all)
+    .filter((k) => k.startsWith(GROUP_PREFIX) && k.endsWith(GROUP_SUFFIX));
+  const hasShards = shardKeys.length > 0 || !!probe[GROUP_INDEX_KEY] || !!probe[SITE_TOMBS_KEY];
+  if (!hasShards) return false;
 
-/* ---------- 迁移：旧单记录 → 分组分片 ---------- */
-// 只写分组分片，不动其他段——迁移不该顺手改掉 settings/todos 的 updatedAt
-async function writeGroupShards(groups, stamp) {
-  const writes = {};
-  const ids = [];
-  for (const g of groups || []) {
-    ids.push(g.id);
-    writes[groupKey(g.id)] = { v: g, updatedAt: stamp };
-    lastGroupJSON[g.id] = JSON.stringify(g);
+  const idxIds = Array.isArray(probe[GROUP_INDEX_KEY]?.v)
+    ? probe[GROUP_INDEX_KEY].v.map(String) : [];
+  const ordered = [...idxIds];
+  for (const k of shardKeys) {
+    const id = idFromGroupKey(k);
+    if (!ordered.includes(id)) ordered.push(id); // 索引外的残留也收进来，宁多勿丢
   }
-  writes[GROUP_INDEX_KEY] = { v: ids, d: prunedTombs(groupTombs), updatedAt: stamp };
-  lastGroupIdxJSON = indexSignature(ids);
-  await kvSet(writes);
-}
+  const shards = await kvGet(shardKeys);
+  const tombSet = new Set(Object.keys(probe[SITE_TOMBS_KEY]?.v || {}));
+  const groups = [];
+  for (const id of ordered) {
+    const g = shards[groupKey(id)]?.v;
+    if (!g || typeof g !== 'object') continue;
+    // 应用老卡片墓碑：删掉的卡不再带过来
+    if (tombSet.size && Array.isArray(g.sites)) {
+      groups.push({ ...g, sites: g.sites.filter((s) => s && s.id && !tombSet.has(String(s.id))) });
+    } else {
+      groups.push(g);
+    }
+  }
 
-async function migrateGroups(legacyRec, data) {
-  // 1) 先备份：万一边写边崩，用户还能从备份里手工回捞
+  // 1) 整包备份原始数据（含墓碑），供人工回捞
   await kvSet({
-    [MIGRATE_BACKUP_KEY]: { at: Date.now(), source: LEGACY_GROUPS_KEY, data: legacyRec }
+    [MIGRATE_BACKUP_KEY]: {
+      at: Date.now(), source: 'group-shards-1.6.0',
+      index: probe[GROUP_INDEX_KEY] || null,
+      siteTombs: probe[SITE_TOMBS_KEY] || null,
+      shards
+    }
   });
 
-  // 2) 自检基线
-  const expect = countGroups(data.groups);
+  // 2) 写整段，时间戳取所有分片里最新的（保持合并顺序语义）
+  let stamp = probe[GROUP_INDEX_KEY]?.updatedAt || 0;
+  for (const k of shardKeys) stamp = Math.max(stamp, shards[k]?.updatedAt || 0);
+  await kvSet({ [sectionKey('groups')]: { v: groups, updatedAt: stamp || Date.now() } });
 
-  // 3) 写入分片（时间戳沿用旧记录的，保持跨设备合并顺序不变）
-  await writeGroupShards(data.groups, legacyRec?.updatedAt || Date.now());
-
-  // 4) 读回来核对条目数
-  const got = countGroups(groupsFromUnits(await loadUnits()));
-  if (got.g !== expect.g || got.s !== expect.s) {
-    console.error('分组分片迁移自检失败，已回滚', { expect, got });
-    // 回滚：旧记录放回去，删掉这次写的分片
-    await kvSet({ [LEGACY_GROUPS_KEY]: legacyRec });
-    await kvRemove([GROUP_INDEX_KEY, ...(data.groups || []).map((g) => groupKey(g.id))]);
-    // 磁盘回滚了，写缓存必须一起回滚：writeGroupShards 已经把 lastGroupJSON 填好，
-    // 不清掉的话 saveData 会认为「这些分组没变化」而跳过写入，分组只活在内存里
-    for (const g of data.groups || []) delete lastGroupJSON[g.id];
-    lastGroupIdxJSON = null;
+  // 3) 读回自检：分组数一致才算成功
+  const check = await kvGet([sectionKey('groups')]);
+  if ((check[sectionKey('groups')]?.v || []).length !== groups.length) {
+    console.error('分组整段迁移自检失败，已回滚');
+    await kvRemove([sectionKey('groups')]);
     return false;
   }
 
-  // 5) 成功才删旧记录
-  await kvRemove([LEGACY_GROUPS_KEY]);
+  // 4) 成功才删老键
+  await kvRemove([GROUP_INDEX_KEY, SITE_TOMBS_KEY, ...shardKeys]);
   return true;
 }
 
 export async function loadData() {
+  // 升级迁移：老分片 → 整段（只在存在老键时动手，正常启动零开销）
+  await migrateShardsToGroups();
+
   const units = await loadUnits();
   stampsOf(units); // 记录乐观锁基准：这些是「本页已知」的最新状态
-  groupTombs = prunedTombs(units[GROUP_INDEX_KEY]?.d || {});
-  siteTombs = prunedTombs(units[SITE_TOMBS_KEY]?.v || {}, SITE_TOMB_MAX);
-  lastSiteTombsJSON = JSON.stringify(siteTombs);
-  const legacy = await kvGet([LEGACY_GROUPS_KEY, LEGACY_KEY]);
-  const legacyGroups = legacy[LEGACY_GROUPS_KEY];
-  const legacyBlob = legacy[LEGACY_KEY];
-  const hasShards = Object.keys(units).length > 0;
+  const legacyBlob = (await kvGet([LEGACY_KEY]))[LEGACY_KEY];
 
-  if (!hasShards && !legacyGroups && !legacyBlob) {
+  if (!Object.keys(units).length && !legacyBlob) {
     // 全新安装也要立刻落盘：固定默认分组的随机 id，stats/dock 等引用依赖 id 跨会话稳定。
-    // 时间戳必须为 0：否则这份「空默认值」会比另一台设备上的真实数据更新，
-    // 同步合并时会反过来把真实数据覆盖掉。
+    // 时间戳必须为 0：这份「空默认值」不能比别的设备真实数据更新。
     const data = normalize(null);
     await saveData(data, 0);
     remember(data);
     return data;
   }
 
-  // 汇总现状：分片优先，旧记录兜底，单 blob 只补缺失的段
   const raw = {};
   for (const s of SIMPLE_SECTIONS) {
     if (units[sectionKey(s)]) raw[s] = units[sectionKey(s)].v;
   }
-  const shardGroups = groupsFromUnits(units);
-  if (shardGroups.length) raw.groups = shardGroups;
-  else if (Array.isArray(legacyGroups?.v)) raw.groups = legacyGroups.v;
-
   if (legacyBlob && typeof legacyBlob === 'object' && !Array.isArray(legacyBlob)) {
     for (const [k, v] of Object.entries(legacyBlob)) {
       if (raw[k] === undefined) raw[k] = v;
@@ -622,35 +484,27 @@ export async function loadData() {
 
   const data = normalize(raw);
 
-  if (legacyGroups && !shardGroups.length) {
-    // 旧结构 → 分片
-    await migrateGroups(legacyGroups, data);
-  } else if (!shardGroups.length) {
-    // 只有单 blob 或只有简单段：补齐分组分片
-    await writeGroupShards(data.groups, legacyBlob ? Date.now() : 0);
-    if (legacyBlob) await kvRemove([LEGACY_KEY]);
+  // 老单 blob 迁完即删；分组整段若由 blob 补出，落一次盘
+  if (legacyBlob) {
+    await kvSet({ [MIGRATE_BACKUP_KEY]: { at: Date.now(), source: LEGACY_KEY, data: legacyBlob } });
+    await kvRemove([LEGACY_KEY]);
+  }
+  if (!units[sectionKey('groups')]) {
+    await kvSet({ [sectionKey('groups')]: { v: data.groups, updatedAt: 0 } });
   }
 
   remember(data);
   return data;
 }
 
-// stamp：本次落盘使用的时间戳。默认取当前时间；首次安装传 0，
-// 让远端已有数据在合并时永远胜出（见 loadData 的注释）。
-// 返回变更的**存储键**（可能是 monk.settings.v1，也可能是某条分组分片）。
+// stamp：本次落盘使用的时间戳。默认取当前时间；首次安装传 0。
+// 返回变更的**存储键**。
 /* ---------- 落盘乐观锁（1.5.0 真机回滚事故的根治） ----------
-   persist 是「整段写入」：内存里只改一个字段（天气缓存到期、RSS 时间戳），
-   落盘时整段设置/收藏一起写。如果这一页的内存是陈旧的（另一台设备刚同步来
-   数据、或刚被「从云端覆盖」，本页还没重载完），这次写入会把新数据整体盖回
-   旧版，还带着**新时间戳** —— LWW 合并挡不住它，时间戳就是它伪造的。
-   1.5.0 Win 真机「覆盖后几分钟数据回到初始状态、云端跟着被污染」就是这条路径。
-   修法：写盘前重读这些键的当前 updatedAt；只要有一个比本页已知的基准新，
-   就判定「存储已被别人更新」—— 本次写入整体放弃（内存已陈旧，改了也白改），
-   广播 fl:store-conflict 让页面重载。要么全写、要么全不写：索引、分片、
-   墓碑必须一致，部分提交会造成「索引说有、本地没有」的中间态。
-   基准在 loadData / saveUnit / removeUnit / saveData 里维护（lastStamp）。 */
-const lastStamp = Object.create(null);
-
+   persist 是「整段写入」。如果这一页的内存陈旧（另一台设备刚同步来数据、
+   或刚被「从云端覆盖」，本页还没重载完），这次写入会把新数据整体盖回旧版，
+   还带着新时间戳。修法：写盘前重读这些键的当前 updatedAt；只要有一个比本页
+   已知基准新，就判定「存储已被别人更新」—— 本次整体放弃，广播
+   fl:store-conflict 让页面重载。基准在 loadData / saveUnit / saveData 维护。 */
 function noteStamp(key, ts) {
   lastStamp[key] = ts || 0;
 }
@@ -670,105 +524,30 @@ async function findStaleKeys(keys) {
   return stale;
 }
 
-// 把「diff 出变更计划」与「提交」拆开：冲突检查必须发生在任何缓存被污染之前，
-// 否则放弃写入时没法恢复基准，后续 diff 会一直误判「没变」。
+// 把「diff 出变更计划」与「提交」拆开：冲突检查必须发生在缓存被污染之前。
+// 1.6.0 整段化后九段形状一致——没有分片索引、没有墓碑，diff 就是逐段比 JSON。
 function buildSavePlan(data, stamp) {
   const changed = [];
   const writes = {};
-  const removes = [];
-  const simpleUpdates = [];
-  const groupUpdates = [];
-  const groupDeletes = [];
-  const groupTombsAdd = {};
-  let siteTombsAdd = null;
-  let writeTombs = false;
-  let tombNext = null;
-
-  const ids = [];
-  const prevGroupJSON = { ...lastGroupJSON }; // 旧内容快照，卡片墓碑靠它找出「被删的卡」
-  for (const g of data.groups || []) {
-    ids.push(g.id);
-    const json = JSON.stringify(g);
-    if (lastGroupJSON[g.id] === json) continue;
-    groupUpdates.push({ id: g.id, json, key: groupKey(g.id), v: g });
-  }
-  for (const id of Object.keys(lastGroupJSON)) {
-    if (ids.includes(id)) continue;
-    groupDeletes.push(id);
-    groupTombsAdd[id] = stamp; // 立个墓碑：别的设备拉到新索引时才知道这是「删了」
-  }
-
-  /* 卡片墓碑：id 消失了才算删，且要过两道排除 ——
-     ① 拖到别的分组：id 在新数据的任何分组里还在 → 是移动，不是删除；
-     ② 跟着分组一起没了：那条路走分组墓碑，不再重复立卡片墓碑。
-     墓碑只能由真实的删除动作产生，绝不能由「记录缺失」推导，
-     否则一台空设备就能给云端开出满屏墓碑，把所有数据「合法地」删掉。 */
-  const alive = new Set();
-  for (const g of data.groups || []) {
-    for (const s of g.sites || []) if (s && s.id) alive.add(String(s.id));
-  }
-  const gone = [];
-  for (const [gid, json] of Object.entries(prevGroupJSON)) {
-    if (!ids.includes(gid)) continue;
-    let old;
-    try {
-      old = JSON.parse(json);
-    } catch {
-      continue;
-    }
-    for (const s of old?.sites || []) {
-      const sid = s && s.id ? String(s.id) : '';
-      if (sid && !alive.has(sid) && !gone.includes(sid)) gone.push(sid);
-    }
-  }
-  if (gone.length) {
-    siteTombsAdd = {};
-    for (const sid of gone) siteTombsAdd[sid] = Math.max(siteTombs[sid] || 0, stamp);
-    tombNext = prunedTombs({ ...siteTombs, ...siteTombsAdd }, SITE_TOMB_MAX);
-    const tj = JSON.stringify(tombNext);
-    if (tj !== lastSiteTombsJSON) {
-      writeTombs = true;
-      changed.push(SITE_TOMBS_KEY);
-      writes[SITE_TOMBS_KEY] = { v: tombNext, updatedAt: stamp };
-    }
-  }
-  const gTombsNext = prunedTombs({ ...groupTombs, ...groupTombsAdd });
-  const idxJSON = indexSignature(ids);
-  if (lastGroupIdxJSON !== idxJSON) {
-    changed.push(GROUP_INDEX_KEY);
-    writes[GROUP_INDEX_KEY] = { v: ids, d: gTombsNext, updatedAt: stamp };
-  }
-  for (const u of groupUpdates) {
-    changed.push(u.key);
-    writes[u.key] = { v: u.v, updatedAt: stamp };
-  }
-  for (const id of groupDeletes) removes.push(groupKey(id));
+  const updates = [];
   for (const s of SIMPLE_SECTIONS) {
     const json = JSON.stringify(data[s]);
     if (json === lastJSON[s]) continue; // 没变就不写，保持原 updatedAt
     const key = sectionKey(s);
     changed.push(key);
     writes[key] = { v: data[s], updatedAt: stamp };
-    simpleUpdates.push({ s, json });
+    updates.push({ s, json });
   }
-  return { changed, writes, removes, simpleUpdates, groupUpdates, groupDeletes, groupTombsAdd, idxV: ids, writeTombs, tombNext };
+  return { changed, writes, updates };
 }
 
 function applySavePlan(p) {
-  for (const { s, json } of p.simpleUpdates) lastJSON[s] = json;
-  for (const u of p.groupUpdates) lastGroupJSON[u.id] = u.json;
-  for (const id of p.groupDeletes) delete lastGroupJSON[id];
-  Object.assign(groupTombs, p.groupTombsAdd);
-  if (p.writeTombs) {
-    siteTombs = p.tombNext;
-    lastSiteTombsJSON = JSON.stringify(p.tombNext);
-  }
-  if (p.changed.includes(GROUP_INDEX_KEY)) lastGroupIdxJSON = indexSignature(p.idxV);
+  for (const { s, json } of p.updates) lastJSON[s] = json;
 }
 
 export async function saveData(data, stamp = Date.now()) {
   const plan = buildSavePlan(data, stamp);
-  if (!plan.changed.length && !plan.removes.length) return [];
+  if (!plan.changed.length) return [];
 
   // 乐观锁：见函数上方注释。冲突时放弃整个写入并请求重载。
   const stale = await findStaleKeys(plan.changed);
@@ -784,8 +563,7 @@ export async function saveData(data, stamp = Date.now()) {
 
   for (const k of plan.changed) noteStamp(k, stamp);
   if (Object.keys(plan.writes).length) await kvSet(plan.writes);
-  if (plan.removes.length) await kvRemove(plan.removes);
-  return plan.changed; // 变更的存储键，同步引擎据此决定推送范围
+  return plan.changed; // 变更的存储键
 }
 
 /* ---------- 弹窗收藏：待办队列（1.4.0） ----------
@@ -846,10 +624,11 @@ export async function savePopupConf(conf) {
 }
 
 /* 弹窗用的轻量分组列表：只要 id/名字/已有网址（查重用）。
-   不走 loadSections——那会动引擎的墓碑缓存，popup 不该碰它们。 */
+   直接读整段 groups 记录，不动其它段。 */
 export async function loadGroupList() {
   const units = await loadUnits();
-  return groupsFromUnits(units).map((g) => ({
+  const groups = units[sectionKey('groups')]?.v || [];
+  return groups.map((g) => ({
     id: g.id,
     name: g.name,
     sites: (g.sites || []).map((s) => ({ id: s.id, url: s.url }))
