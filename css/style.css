@@ -1596,6 +1596,8 @@ body.layout-comfortable.site-circle { --site-min: 128px; --site-rows: 156px; --g
 body.site-circle .grid { justify-items: center; }
 body.site-circle .grid-note { grid-column: 1 / -1; align-self: start; }
 
+/* 圆形极简是「裸圆 + 名字」：背景、边框、投影、毛玻璃全部去掉，
+   圆后面的壁纸要原样透出来，不能留一块模糊矩形。 */
 body.site-circle .card {
   flex-direction: column;
   align-items: center;
@@ -1605,11 +1607,13 @@ body.site-circle .card {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
+  backdrop-filter: none;
 }
 body.site-circle .card:hover {
   background: transparent;
-  border-color: rgba(255, 255, 255, 0.12);
+  border-color: transparent;
   box-shadow: none;
+  backdrop-filter: none;
 }
 
 body.site-circle .card .tile {

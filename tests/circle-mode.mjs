@@ -70,6 +70,7 @@ ok('applySiteMode 切换 site-circle 类', /classList\.toggle\('site-circle', mo
 ok('circle 分支包一层 .tile 圆', /if \(mode === 'circle'\) \{[\s\S]{0,220}?tile\.className = 'circle'|if \(mode === 'circle'\) \{[\s\S]{0,220}?tile\.className = 'tile'/.test(sidebar));
 ok('circle 卡片只有圆 + 名字 + 编辑按钮', /card\.append\(tile, name, acts\)/.test(sidebar));
 ok('简介只在详情档生成（circle 不生成）', /if \(detail\) \{[\s\S]{0,120}?fallbackDesc/.test(sidebar));
+ok('圆形极简去掉整卡毛玻璃背景', /body\.site-circle \.card \{[\s\S]{0,260}?background: transparent;[\s\S]{0,120}?backdrop-filter: none;/.test(css) && /body\.site-circle \.card:hover \{[\s\S]{0,180}?backdrop-filter: none;/.test(css));
 ok('圆的直径 88px', /body\.site-circle \.card \.tile \{[\s\S]{0,220}?width: 88px;[\s\S]{0,80}?height: 88px;/.test(css));
 ok('圆是正圆且裁掉方形渐变角', /body\.site-circle \.card \.tile \{[\s\S]{0,260}?border-radius: 50%;[\s\S]{0,80}?overflow: hidden;/.test(css));
 ok('名字在圆下方居中，最多两行', /body\.site-circle \.card \.name \{[\s\S]{0,300}?-webkit-line-clamp: 2[\s\S]{0,160}?text-align: center;/.test(css));
