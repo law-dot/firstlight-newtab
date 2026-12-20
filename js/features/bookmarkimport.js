@@ -2,7 +2,7 @@
 // 只做**一次性拷贝**，不做双向同步：书签是书签，初见是初见，
 // 免得和浏览器自带的书签管理器抢地盘。但导入是幂等的——按网址去重，
 // 再点一次只会补新增的，不会产生重复卡片。
-import { state, persist } from '../core/state.js';
+import { state, persist, setActiveGroup } from '../core/state.js';
 import { $, $$, toast, toastAction, normalizeUrl, hostOf } from '../core/utils.js';
 import { uid, makeDefault } from '../core/store.js';
 import { renderAll } from '../app.js';
@@ -222,7 +222,7 @@ export function importSelected() {
   }
 
   state.data.settings.showImportCta = false;
-  state.activeGroupId = created[0].id;
+  setActiveGroup(created[0].id);
   persist();
   renderAll();
 
@@ -240,7 +240,7 @@ export function undoLastImport() {
   state.data.groups = state.data.groups.filter((g) => !ids.has(g.id));
   if (!state.data.groups.length) state.data.groups = makeDefault().groups;
   lastImport = null;
-  state.activeGroupId = state.data.groups[0].id;
+  setActiveGroup(state.data.groups[0].id);
   persist();
   renderAll();
   toast(`已撤销导入，移除了 ${before - state.data.groups.length} 个分组`);

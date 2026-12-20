@@ -1,5 +1,5 @@
 // 设置抽屉：主题/引擎/待办/Dock/待机/动效开关 + 数据同步 + 数据导入导出 + 边缘交互
-import { state, persist } from '../core/state.js';
+import { state, persist, setActiveGroup } from '../core/state.js';
 import { $, $$, toast } from '../core/utils.js';
 import {
   normalize, makeDefault, clearWallpaper,
@@ -315,7 +315,7 @@ async function pullFromRemote() {
     return;
   }
   state.data = await loadData();
-  state.activeGroupId = state.data.groups[0]?.id ?? null;
+  setActiveGroup(state.data.groups[0]?.id ?? null);
   renderAll();
   applyTheme();
   await applyWallpaper();
@@ -386,7 +386,7 @@ async function importData(e) {
 
   try {
     state.data = normalize(JSON.parse(await file.text()));
-    state.activeGroupId = state.data.groups[0].id;
+    setActiveGroup(state.data.groups[0].id);
     persist();
     renderAll();
     await applyWallpaper();
@@ -400,7 +400,7 @@ async function importData(e) {
 async function resetAll() {
   if (!confirm('恢复默认？当前分组、待办与壁纸都会被清空。')) return;
   state.data = makeDefault();
-  state.activeGroupId = state.data.groups[0].id;
+  setActiveGroup(state.data.groups[0].id);
   await clearWallpaper();
   persist();
   renderAll();

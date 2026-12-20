@@ -623,6 +623,20 @@ export async function savePopupConf(conf) {
   await kvSet({ [POPUP_CONF_KEY]: conf });
 }
 
+/* 新标签页「上次选中的分组」：本机键，不进快照。
+   和 popupconf 同理 —— 各设备的分组布局允许不一样，这是使用习惯，不是要同步的数据。
+   1.6.2：刷新/关页后回到用户上次看的组，而不是永远回第一组。 */
+const LAST_GROUP_KEY = 'monk.lastgroup.v1';
+
+export async function loadLastGroupId() {
+  const raw = (await kvGet([LAST_GROUP_KEY]))[LAST_GROUP_KEY];
+  return String(raw?.id || raw || '');
+}
+
+export async function saveLastGroupId(id) {
+  await kvSet({ [LAST_GROUP_KEY]: { id: String(id || ''), savedAt: Date.now() } });
+}
+
 /* 弹窗用的轻量分组列表：只要 id/名字/已有网址（查重用）。
    直接读整段 groups 记录，不动其它段。 */
 export async function loadGroupList() {

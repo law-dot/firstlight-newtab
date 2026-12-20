@@ -72,6 +72,7 @@ export const isEngineKey = isSnapshotKey;
 export const LOCAL_KEYS = Object.freeze([
   { key: 'monk.syncconf.v1', label: '网盘地址 / 账号 / 应用密码 / 模式', reason: '新机器得先知道去哪读备份；密码明文留本机' },
   { key: 'monk.popupconf.v1', label: '弹窗上次选的分组', reason: '各机器的分组布局本来就不同' },
+  { key: 'monk.lastgroup.v1', label: '新标签页上次选中的分组', reason: '本机使用习惯，各设备独立；不进网盘快照' },
   { key: 'monk.pendingadds.v1', label: '弹窗收藏的瞬态队列', reason: 'popup → newtab 接力，读完即删' },
   { key: 'monk.pendingreads.v1', label: '弹窗稍后读的瞬态队列', reason: '同上' },
   { key: 'monk.feedcache.v1', label: 'RSS 条目缓存', reason: '各机自己重抓即可' },

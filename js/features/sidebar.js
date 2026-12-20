@@ -1,5 +1,5 @@
 // 左侧分组抽屉 + 网站卡片网格 + 分组/网站对话框 + 站点拖拽排序（卡片换位 / 跨组移动 / 分组调序）
-import { state, persist } from '../core/state.js';
+import { state, persist, setActiveGroup } from '../core/state.js';
 import {
   $, toast, normalizeUrl, hostOf, installIcon, clearDropMarks
 } from '../core/utils.js';
@@ -54,7 +54,7 @@ export function renderTabs() {
 
     el.onclick = (e) => {
       if (e.target.closest('.tab-act')) return;
-      state.activeGroupId = group.id;
+      setActiveGroup(group.id);
       renderTabs();
       renderGrid();
     };
@@ -432,7 +432,7 @@ function saveGroup(e) {
   } else {
     const group = { id: uid(), name, sites: [] };
     state.data.groups.push(group);
-    state.activeGroupId = group.id;
+    setActiveGroup(group.id);
   }
 
   $('#groupDialog').close();
@@ -451,7 +451,7 @@ function removeGroup(groupId) {
   if (!group) return;
   if (!confirm(`删除分组「${group.name}」及其中 ${group.sites.length} 个网站？`)) return;
   state.data.groups = state.data.groups.filter((g) => g.id !== groupId);
-  if (state.activeGroupId === groupId) state.activeGroupId = state.data.groups[0].id;
+  if (state.activeGroupId === groupId) setActiveGroup(state.data.groups[0].id);
   persist();
   renderAll();
 }
@@ -500,7 +500,7 @@ function moveSite(fromGroupId, siteId, toGroupId, index) {
     });
   }
 
-  state.activeGroupId = to.id;
+  setActiveGroup(to.id);
   state.dragSiteId = null;
   state.dragFromGroupId = null;
   persist();

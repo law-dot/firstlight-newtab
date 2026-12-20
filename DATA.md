@@ -141,12 +141,13 @@
 |---|---|---|
 | `monk.syncconf.v1` | 网盘地址 / 账号 / 应用密码 / 模式 | 新机器得先知道去哪读备份；密码明文留本机 |
 | `monk.popupconf.v1` | 弹窗上次选的分组 | 各机器分组布局本来就不同 |
+| `monk.lastgroup.v1` | 新标签页上次选中的分组（1.6.2） | 本机使用习惯，各设备独立；刷新/关页后回到上次看的组 |
 | `monk.pendingadds.v1` | 弹窗收藏的瞬态队列 | popup 与 newtab 两个运行环境间的接力，读完即删 |
 | `monk.pendingreads.v1` | 弹窗「加入稍后读」队列 | 同上 |
 | `monk.feedcache.v1` | RSS 条目抓取缓存 | 各机自己重抓即可 |
 | `monk.cloudpre.v1` | 覆盖前快照（撤销票据） | 1.5.5 起撤销功能已删，键成为遗留 |
 | `monk.migrate.backup.v1` | 旧版数据迁移备份 | 一次性回捞用 |
-| `monk.data.v1` / `monk.groups.v1` | 1.4.1 前的单 blob 旧格式 | 迁完即删，残留无害 |
+| `monk.data.v1` | 1.4.1 前的单 blob 旧格式 | 迁完即删，残留无害（`monk.groups.v1` 是 1.6.0 起的整段分组主键，**进快照**，见第三节） |
 
 ---
 

@@ -4,8 +4,8 @@ export const VERSION =
   typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest
     ? chrome.runtime.getManifest().version
     : '1.0.0';
-import { loadData } from './core/store.js';
-import { state, persist, adoptRemoteData } from './core/state.js';
+import { loadData, loadLastGroupId } from './core/store.js';
+import { state, persist, adoptRemoteData, setActiveGroup } from './core/state.js';
 import { initSync, onSyncRemote } from './core/sync.js';
 import { drainPendingAdds, drainPendingReads, watchPendingAdds } from './core/pending.js';
 import { $, $$, toast } from './core/utils.js';
@@ -45,7 +45,12 @@ init().catch((err) => {
 
 async function init() {
   state.data = await loadData();
-  state.activeGroupId = state.data.groups[0]?.id ?? null;
+  // 1.6.2：回到上次看的分组，而不是永远回第一组。
+  // 本机键记的是分组 id；若那组已被删除/在别处恢复的数据里不存在，回落第一组。
+  const remembered = await loadLastGroupId();
+  state.activeGroupId = state.data.groups.some((g) => g.id === remembered)
+    ? remembered
+    : (state.data.groups[0]?.id ?? null);
   await initSync(); // 只挂本机多窗口监听；U 盘式备份不启动时拉网盘
   /* 本机其他窗口改了数据时：重载并刷新界面。
      1.4.1：加一道内容比对 —— 同步引擎的回声、我们自己刚写上去的推送，
@@ -455,7 +460,7 @@ export function renderAll() {
   if (sig === renderSig) return;
   renderSig = sig;
   if (!state.data.groups.some((g) => g.id === state.activeGroupId)) {
-    state.activeGroupId = state.data.groups[0]?.id ?? null;
+    setActiveGroup(state.data.groups[0]?.id ?? null);
   }
   renderEngines();
   renderTabs();
