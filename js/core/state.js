@@ -56,10 +56,10 @@ export function setActiveGroup(id) {
 }
 let lastRememberedGroup = null;
 
-/* 1.6.3 纯文字首字模式：所有「装站点图标」的入口都问这一处。
-   只认 siteMode=text；老备份里没有这个值时 normalizeSettings 会回落到 detail。 */
+/* 1.6.4 纯文字模式：所有「装站点图标」的入口都问这一处。
+   独立 bool，和 siteMode（只看名字 / 名字 + 简介）正交；老备份缺字段时默认 false。 */
 export function textOnlyIcons() {
-  return state.data?.settings?.siteMode === 'text';
+  return state.data?.settings?.siteTextOnly === true;
 }
 
 /* 从网盘恢复 / 本机其它窗口改了数据：整份接收，不顶回旧值。

@@ -482,15 +482,22 @@ export function bindSettings() {
       syncSettingsUI();
       applySiteMode();
       renderGrid();
-      // 1.6.3：Dock 也跟着重画，否则切换后底栏还挂着旧 favicon。
-      renderDock();
-      if (mode === 'text') toast('纯文字模式：以后不再请求网站图标');
       // 切到详情模式：这次点击本身就是用户手势，可以顺势申请权限
       if (mode === 'detail') {
         const ok = await enableDescriptionsNow();
         if (!ok) toast('没拿到网站访问权限，简介会先用标题和域名兜底');
       }
     });
+  });
+
+  /* 1.6.4 纯文字开关：与 siteSeg 完全独立，只切图标来源，不碰卡片形态。
+     两个入口都要重画：卡片（含详情卡色块）和 Dock。 */
+  $('#textOnlyToggle').addEventListener('change', (e) => {
+    state.data.settings.siteTextOnly = !!e.target.checked;
+    persist();
+    renderGrid();
+    renderDock();
+    toast(state.data.settings.siteTextOnly ? '已开启纯文字：不再取网站图标' : '已恢复网站图标');
   });
 
   $$('#layoutSeg button').forEach((btn) => {

@@ -127,16 +127,12 @@ export function currentGroup() {
   return state.data.groups.find((g) => g.id === state.activeGroupId) || state.data.groups[0];
 }
 
-/* 网站卡片显示模式：standard 标准（图标+标题）/ detail 详情（多一行简介）/
-   text 纯文字首字（1.6.3：不取 favicon，只用站点名首字做标识）。
-   1.1 砍掉的「简洁模式」是「只显示图标」：国内站常取不到 favicon，会退化成
-   一排彩色圆球，看着像坏了。text 档反过来——图标位从一开始就是首字，
-   不发起任何图标请求，所以不存在「取不到」的失败形态。 */
+/* 网站卡片显示形态：standard 标准（图标+标题）/ detail 详情（多一行简介）。
+   纯文字是旁边的独立开关（siteTextOnly），只决定图标位要不要取图标，
+   不改变这里的卡片形态——两种形态都能叠「不取图标 + 首字」。 */
 export function applySiteMode() {
-  const raw = state.data.settings.siteMode;
-  const mode = raw === 'standard' || raw === 'text' ? raw : 'detail';
+  const mode = state.data.settings.siteMode === 'standard' ? 'standard' : 'detail';
   document.body.classList.toggle('site-detail', mode === 'detail');
-  document.body.classList.toggle('site-text', mode === 'text');
 }
 
 /* 布局密度：compact 紧凑 / standard 标准 / comfortable 宽松，影响卡片间距与高度 */

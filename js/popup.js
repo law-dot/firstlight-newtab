@@ -89,7 +89,7 @@ async function init() {
   }
 
   if (await loadTextOnlyIcons()) {
-    // 1.6.3 纯文字模式：连扩展自带图标库都不碰，只用当前页标题首字。
+    // 1.6.4 纯文字开关：连扩展自带图标库都不碰，只用当前页标题首字。
     const letter = document.createElement('span');
     letter.className = 'favicon fav-text';
     letter.textContent = String(tab.title || url).trim().charAt(0).toUpperCase() || '?';

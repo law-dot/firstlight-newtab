@@ -328,7 +328,7 @@ async function visitedInBrowser(siteUrl) {
    - img 加载成功前不进 DOM，省得和字母叠在一起；加载完一次性换上。
    - 404 立刻回退首字；_favicon 库没有的站走原来的 /favicon.ico，最坏跟从前一样。 */
 export async function installIcon(ico, site, opts = {}) {
-  /* 1.6.3 纯文字模式：直接落首色块，一步都不走网络 / 图标库 / history。
+  /* 1.6.4 纯文字开关：直接落首色块，一步都不走网络 / 图标库 / history。
      自定义 icon 字段也被忽略——这个模式的承诺就是「不取网站图标」。 */
   if (opts.textOnly) {
     paintLetter(ico, site);

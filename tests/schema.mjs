@@ -18,7 +18,7 @@ const ok = (name, cond, extra = '') => {
 };
 
 console.log('[1] 字典自身完整');
-ok('字段数覆盖 DATA.md（42 项，1.6.0 +壁纸 dataURL）', SETTINGS_FIELDS.length === 42, String(SETTINGS_FIELDS.length));
+ok('字段数覆盖 DATA.md（43 项，1.6.4 +纯文字开关）', SETTINGS_FIELDS.length === 43, String(SETTINGS_FIELDS.length));
 ok('路径唯一', FIELD_BY_PATH.size === SETTINGS_FIELDS.length);
 ok('每项都有中文名 / 归属 / 类型', SETTINGS_FIELDS.every((f) =>
   f.path && f.label && ['input', 'toggle', 'state', 'cache'].includes(f.category) && f.type));
@@ -98,7 +98,7 @@ console.log('[6] UI 控件 id 与 newtab.html 对齐');
 const html = fs.readFileSync(new URL('../newtab.html', import.meta.url), 'utf8');
 const ids = new Set(Array.from(html.matchAll(/\sid="([^"]+)"/g), (m) => m[1]));
 const uiFields = SETTINGS_FIELDS.filter((f) => f.ui);
-ok('有 UI 声明的字段数', uiFields.length === 20, String(uiFields.length));
+ok('有 UI 声明的字段数', uiFields.length === 21, String(uiFields.length));
 ok('全部控件 id 真实存在', uiFields.every((f) => ids.has(f.ui.id.slice(1))),
   uiFields.filter((f) => !ids.has(f.ui.id.slice(1))).map((f) => f.path).join(','));
 ok('分段控件确实有按钮', uiFields.filter((f) => f.ui.control === 'segment')

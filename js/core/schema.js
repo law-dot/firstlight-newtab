@@ -109,8 +109,10 @@ export const SETTINGS_FIELDS = Object.freeze([
   { path: 'fxMode', label: '天气动效', category: 'toggle', type: 'enum', default: 'always', values: ['off', 'idle', 'always'], ui: { id: '#fxSeg', control: 'segment' } },
   { path: 'todoMode', label: '待办栏形态', category: 'toggle', type: 'enum', default: 'fab', values: ['fab', 'docked', 'hidden'], ui: { id: '#todoSeg', control: 'segment' } },
   { path: 'dockMode', label: 'Dock 模式', category: 'toggle', type: 'enum', default: 'auto', values: ['auto', 'manual', 'off'], ui: { id: '#dockSeg', control: 'segment' } },
-  // 1.6.3：text = 纯文字首字模式，卡片/Dock/搜索建议/弹窗都不请求 favicon。
-  { path: 'siteMode', label: '网站卡片形态', category: 'toggle', type: 'enum', default: 'detail', values: ['standard', 'detail', 'text'], ui: { id: '#siteSeg', control: 'segment' } },
+  { path: 'siteMode', label: '网站卡片形态', category: 'toggle', type: 'enum', default: 'detail', values: ['standard', 'detail'], ui: { id: '#siteSeg', control: 'segment' } },
+  // 1.6.4：纯文字是独立开关，不是 siteMode 的第三档。开 → 所有图标位用首字、不发
+  // favicon 请求；关 → 照常取图标。两种卡片形态（只看名字 / 名字 + 简介）都不受影响。
+  { path: 'siteTextOnly', label: '纯文字模式（不取图标，只用首字）', category: 'toggle', type: 'bool', default: false, ui: { id: '#textOnlyToggle', control: 'checked' } },
   { path: 'viewMode', label: '标准 / 极简视图', category: 'toggle', type: 'enum', default: 'standard', values: ['standard', 'minimal'] },
   { path: 'layout', label: '卡片布局', category: 'toggle', type: 'enum', default: 'standard', values: ['compact', 'standard', 'comfortable'], ui: { id: '#layoutSeg', control: 'segment' } },
   { path: 'onlineMode', label: '在线壁纸切换方式', category: 'toggle', type: 'enum', default: 'daily', values: ['daily', 'rotate', 'interval'], ui: { id: '#onlineMode', control: 'segment' } },

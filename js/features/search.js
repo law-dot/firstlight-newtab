@@ -719,7 +719,7 @@ function makeSuggestRow(item) {
     ico.textContent = '¥';
     ico.style.background = '#10b981';
   } else if (item.favicon && !textOnlyIcons()) {
-    // 1.6.3 纯文字模式：建议行也不加载 favicon，直接走下面的首字分支。
+    // 1.6.4 纯文字开关：建议行也不加载 favicon，直接走下面的首字分支。
     const img = document.createElement('img');
     img.draggable = false;
     img.src = item.favicon;

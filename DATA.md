@@ -59,7 +59,8 @@
 | `fxMode` | 天气动效 | `always` | `off` / `idle` / `always` |
 | `todoMode` | 待办栏形态 | `fab` | `fab` / `docked` / `hidden` |
 | `dockMode` | Dock 模式 | `auto` | `auto` / `manual` / `off` |
-| `siteMode` | 网站卡片 | `detail` | `standard` / `detail` / `text`（1.6.3 纯文字首字，不取 favicon） |
+| `siteMode` | 网站卡片 | `detail` | `standard` / `detail` |
+| `siteTextOnly` | 纯文字开关（1.6.4） | `false` | `true` = 不取图标、只用首字；与 `siteMode` 独立 |
 | `viewMode` | 标准/极简视图 | `standard` | `standard` / `minimal` |
 | `layout` | 卡片布局 | `standard` | `compact` / `standard` / `comfortable` |
 | `onlineMode` | 在线壁纸切换 | `daily` | `daily` / `rotate` / `interval` |
@@ -186,7 +187,7 @@ ver 2 老快照（含分片）仍可恢复：写回后 `loadData()` 自动把分
 | --- | --- | --- |
 | `store.js#makeDefault()` | `settingsDefaults()` → 全部默认值 | 强：删掉手写清单 |
 | `store.js#normalize()` | `normalizeSettings()` → 校验、范围、旧版迁移 | 强：非法值回落默认值 |
-| `settings.js#syncSettingsUI()` | `SETTINGS_FIELDS[].ui` → 20 个简单控件回填 | 强：新增 UI 字段只改字典 |
+| `settings.js#syncSettingsUI()` | `SETTINGS_FIELDS[].ui` → 21 个简单控件回填 | 强：新增 UI 字段只改字典 |
 | `sync.js` | `SNAPSHOT` + `isSnapshotKey()` → 文件名、版本、快照边界 | 强：本机键进不了快照 |
 | `tests/schema.mjs` | 字典自检 + 与 `newtab.html` 的控件 id 对齐 | 强：写错 id 测试就红 |
 

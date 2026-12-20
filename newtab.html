@@ -315,12 +315,20 @@
 
     <section class="field">
       <label>网站卡片</label>
-      <div class="seg seg-3" id="siteSeg">
+      <div class="seg" id="siteSeg">
         <button data-val="standard" type="button">只看名字</button>
         <button data-val="detail" type="button">名字 + 简介</button>
-        <button data-val="text" type="button">纯文字首字</button>
       </div>
-      <p class="hint">纯文字首字：不取网站图标，只用网站名称的第一个字做标识，也不再发起 favicon 请求。其余两档简介会自动获取，也可以自己写一句。</p>
+      <p class="hint">简介会自动获取；也可以在编辑网站时自己写一句。忘了网站叫什么时，搜简介也能搜到。</p>
+    </section>
+
+    <section class="field switch-row">
+      <label>纯文字模式</label>
+      <label class="switch">
+        <input id="textOnlyToggle" type="checkbox">
+        <span></span>
+      </label>
+      <p class="hint">打开后不再取网站图标：卡片、Dock、搜索建议和收藏弹窗都只用网站名的第一个字。与上面的「只看名字 / 名字 + 简介」独立，关掉就恢复图标，不改卡片形态。</p>
     </section>
 
     <section class="field">
