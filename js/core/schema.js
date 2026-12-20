@@ -76,6 +76,7 @@ export const LOCAL_KEYS = Object.freeze([
   { key: 'monk.pendingadds.v1', label: '弹窗收藏的瞬态队列', reason: 'popup → newtab 接力，读完即删' },
   { key: 'monk.pendingreads.v1', label: '弹窗稍后读的瞬态队列', reason: '同上' },
   { key: 'monk.feedcache.v1', label: 'RSS 条目缓存', reason: '各机自己重抓即可' },
+  { key: 'monk.iconhd.v1', label: '高清图标解析缓存（origin → 可用 URL）', reason: '各机自己探测即可；命中一次就不再请求，不进快照' },
   { key: 'monk.cloudpre.v1', label: '覆盖前快照（撤销票据）', reason: '1.5.5 撤销功能已删，残留键' },
   { key: MIGRATE_BACKUP_KEY, label: '旧版迁移备份', reason: '一次性人工回捞用' },
   { key: LEGACY_DATA_KEY, label: '1.4.1 前的单 blob', reason: '迁完即删，残留无害' },

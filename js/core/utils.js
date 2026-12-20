@@ -293,6 +293,106 @@ export function applyBrandColor(tile, img, site) {
 
 /* ---------- 站点图标安装（sidebar 卡片与 dock 共用） ---------- */
 
+/* 1.6.8 高清图标：这些站点把大图标放在 CDN、根目录并没有 apple-touch-icon.png。
+   这里登记实测可用的地址，优先取；失效（站点改版）也只是 onerror 回退，
+   不会让图标变成空格。未登记的站点走根目录的两个标准路径探测。
+   全部用 <img> 加载 —— 不需要新权限，也不受 CORS 限制。 */
+const KNOWN_HD_ICONS = {
+  'bilibili.com': 'https://i0.hdslb.com/bfs/static/jinkela/long/images/512.png',
+  'zhihu.com': 'https://static.zhihu.com/heifetz/assets/apple-touch-icon-152.81060cab.png',
+  'taobao.com': 'https://img.alicdn.com/tps/i3/T1OjaVFl4dXXa.JOZB-114-114.png',
+  '163.com': 'https://static.ws.126.net/www/logo/logo-ipad-icon.png',
+  'baidu.com': 'https://psstatic.cdn.bcebos.com/video/wiseindex/aa6eef91f8b5b1a33b454c401_1660835115000.png',
+  'github.com': 'https://github.com/apple-touch-icon.png',
+  'jd.com': 'https://img10.360buyimg.com/img/jfs/t1/398559/16/12350/94005/69a94075F0174c9d4/027620020021ca3c.png',
+  'juejin.cn': 'https://lf-web-assets.juejin.cn/obj/juejin-web/xitu_juejin_web/static/favicons/android-chrome-512x512.png'
+};
+
+/* origin -> 已确认可用的高清 URL（null = 探测过、确实没有）。
+   这是「不重复请求」的关键：同一 origin 只探测一次，命中后本页其它卡/Dock 直接复用。
+   命中结果同时落到本机键 monk.iconhd.v1（不进快照），下次开新标签页也不再探测。 */
+const appleIconCache = new Map();
+const ICON_HD_KEY = 'monk.iconhd.v1';
+let hdCacheLoaded = false;
+
+/* 读本机缓存。扩展用 chrome.storage.local，调试页用 localStorage；
+   两者都没有（Node 测试）就保持空对象，退化为纯内存去重。 */
+function loadHdCache() {
+  if (hdCacheLoaded) return Promise.resolve();
+  hdCacheLoaded = true;
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      return chrome.storage.local.get(ICON_HD_KEY).then((got) => {
+        const v = got?.[ICON_HD_KEY];
+        if (v && typeof v === 'object') {
+          for (const [k, url] of Object.entries(v)) if (!appleIconCache.has(k)) appleIconCache.set(k, url);
+        }
+      }).catch(() => {});
+    }
+    if (typeof localStorage !== 'undefined') {
+      const v = JSON.parse(localStorage.getItem(ICON_HD_KEY) || 'null');
+      if (v && typeof v === 'object') {
+        for (const [k, url] of Object.entries(v)) if (!appleIconCache.has(k)) appleIconCache.set(k, url);
+      }
+    }
+  } catch { /* 读不到就当没有缓存 */ }
+  return Promise.resolve();
+}
+
+/* 写回单条结果。整份 Map 一起写，量很小（域名 → URL 一张表）。 */
+function saveHdCache(key, url) {
+  try {
+    const obj = {};
+    for (const [k, v] of appleIconCache) obj[k] = v;
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      chrome.storage.local.set({ [ICON_HD_KEY]: obj });
+    } else if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(ICON_HD_KEY, JSON.stringify(obj));
+    }
+  } catch { /* 存不下不影响本次显示 */ }
+}
+
+function resolveAppleIcon(siteUrl) {
+  let u;
+  try { u = new URL(siteUrl); } catch { return Promise.resolve(null); }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return Promise.resolve(null);
+
+  const key = u.origin;
+  return loadHdCache().then(() => {
+    if (appleIconCache.has(key)) return appleIconCache.get(key);
+
+    const host = u.hostname.replace(/^www\./, '');
+    const known = KNOWN_HD_ICONS[host];
+    const candidates = [
+      ...(known ? [known] : []),
+      u.origin + '/apple-touch-icon.png',
+      u.origin + '/apple-touch-icon-precomposed.png'
+    ];
+
+    return new Promise((resolve) => {
+      let i = 0;
+      const next = () => {
+        if (i >= candidates.length) {
+          appleIconCache.set(key, null); // 记住「没有」，下次直接跳过
+          saveHdCache(key, null);
+          resolve(null);
+          return;
+        }
+        const url = candidates[i++];
+        const probe = document.createElement('img');
+        probe.onload = () => {
+          appleIconCache.set(key, url);
+          saveHdCache(key, url);
+          resolve(url);
+        };
+        probe.onerror = next;
+        probe.src = url;
+      };
+      next();
+    });
+  });
+}
+
 /* 浏览器自带图标库：chrome-extension://<id>/_favicon/?pageUrl=...&size=64
    读的是浏览器浏览时在本机攒下的图标数据库，零网络请求，跟网络环境无关。
    需要 manifest 的 "favicon" 权限。 */
@@ -322,11 +422,13 @@ async function visitedInBrowser(siteUrl) {
   return false;
 }
 
-/* 把站点图标装进 .ico 容器。时序设计：
-   - 首字色块 150ms 就亮相（原来 3 秒）：快图（缓存命中）照样先上，几乎无感；
-     挂住的请求不再让人对着空格子干等。
-   - img 加载成功前不进 DOM，省得和字母叠在一起；加载完一次性换上。
-   - 404 立刻回退首字；_favicon 库没有的站走原来的 /favicon.ico，最坏跟从前一样。 */
+/* 把站点图标装进 .ico 容器。1.6.8 两阶段加载：
+   - 第一阶段（≤150ms）先上本地快图：_favicon（零网络）或首字色块，保证不闪；
+   - 第二阶段后台探测高清 apple-touch-icon，拿到后静默替换，画面不中断。
+   时序要点：
+   - 首字色块 150ms 就亮相，挂住的请求不再让人对着空格子干等；
+   - 高清图加载成功前 img 不进 DOM，拿到后一次性替换，不会和字母叠在一起；
+   - 高清图失败就停在快图 / 首字，最坏跟从前一样，不会倒退。 */
 export async function installIcon(ico, site, opts = {}) {
   /* 1.6.4 纯文字开关：直接落首色块，一步都不走网络 / 图标库 / history。
      自定义 icon 字段也被忽略——这个模式的承诺就是「不取网站图标」。 */
@@ -337,8 +439,11 @@ export async function installIcon(ico, site, opts = {}) {
 
   const customIcon = site.icon || '';
   const letterTimer = setTimeout(() => paintLetter(ico, site), 150);
+  let finished = false; // 是否已落定最终图标，避免首字定时器覆盖已加载的图
 
-  const finishWithImg = (img) => {
+  const mount = (img) => {
+    if (finished) return;
+    finished = true;
     clearTimeout(letterTimer);
     ico.textContent = '';
     ico.style.background = '';
@@ -348,32 +453,58 @@ export async function installIcon(ico, site, opts = {}) {
     if (tile) applyBrandColor(tile, img, site);
   };
 
-  let src = customIcon;
-  if (!src) {
-    const fav = chromeFavicon(site.url);
-    if (fav && (await visitedInBrowser(site.url))) src = fav;
-  }
-  if (!src) src = faviconOf(site.url);
+  const makeImg = (src, cls) => {
+    const img = document.createElement('img');
+    img.alt = '';
+    img.referrerPolicy = 'no-referrer';
+    img.draggable = false;
+    img.style.pointerEvents = 'none';
+    if (cls) img.className = cls;
+    return img;
+  };
 
-  if (!src) {
-    clearTimeout(letterTimer);
-    paintLetter(ico, site);
+  /* 自定义图标是用户手填的最高优先级，直接加载、不参与高清探测（也没有可探测的 origin） */
+  if (customIcon) {
+    const img = makeImg(customIcon, '');
+    img.onload = () => mount(img);
+    img.onerror = () => { clearTimeout(letterTimer); paintLetter(ico, site); };
+    img.src = customIcon;
     return;
   }
 
-  const img = document.createElement('img');
-  img.alt = '';
-  img.referrerPolicy = 'no-referrer';
-  img.draggable = false;
-  img.style.pointerEvents = 'none';
-  if (!customIcon) img.className = 'fav';
-  img.onload = () => finishWithImg(img);
-  img.onerror = () => {
-    clearTimeout(letterTimer);
-    img.remove(); // img 从未入 DOM，remove 是保险
-    paintLetter(ico, site);
-  };
-  img.src = src; // 未入 DOM 的 img 同样会发起加载
+  /* 第一阶段：本地快图先上，零等待。_favicon 只对访问过的站启用，
+     避免没访问过的站弹出浏览器默认地球图标把首字顶掉。 */
+  let fastSrc = '';
+  const fav = chromeFavicon(site.url);
+  if (fav && (await visitedInBrowser(site.url))) fastSrc = fav;
+  if (!fastSrc) fastSrc = faviconOf(site.url); // 没有历史记录就用站点 favicon 兜底
+
+  let fastImg = null;
+  if (fastSrc) {
+    fastImg = makeImg(fastSrc, 'fav');
+    fastImg.onload = () => mount(fastImg);
+    fastImg.onerror = () => { /* 快图失败不急，等第二阶段高清图 */ };
+    fastImg.src = fastSrc;
+  }
+
+  /* 第二阶段：后台探测高清图，不 await —— 本就是「先有个图标，再悄悄变清晰」，
+     阻塞函数返回只会拖慢渲染。命中后用一张全新 img 加载（沿用 HTTP 缓存），
+     成功即静默替换快图。ico 若已被移出 DOM（切组/重绘）则放弃替换。 */
+  resolveAppleIcon(site.url).then((hd) => {
+    if (!hd || hd === fastSrc || ico.isConnected === false) return;
+    const hdImg = makeImg(hd, 'fav');
+    hdImg.onload = () => {
+      if (ico.isConnected === false) return;
+      finished = true;
+      clearTimeout(letterTimer);
+      ico.textContent = '';
+      ico.style.background = '';
+      ico.append(hdImg);
+      const tile = ico.closest('.tile');
+      if (tile) applyBrandColor(tile, hdImg, site);
+    };
+    hdImg.src = hd;
+  }).catch(() => { /* 高清失败就停在快图，不倒退 */ });
 }
 
 /* 清除所有拖拽落点标记（卡片 / 分组标签 / dock） */
