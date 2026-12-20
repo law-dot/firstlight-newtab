@@ -59,7 +59,7 @@
 | `fxMode` | 天气动效 | `always` | `off` / `idle` / `always` |
 | `todoMode` | 待办栏形态 | `fab` | `fab` / `docked` / `hidden` |
 | `dockMode` | Dock 模式 | `auto` | `auto` / `manual` / `off` |
-| `siteMode` | 网站卡片 | `detail` | `standard` / `detail` |
+| `siteMode` | 网站卡片 | `detail` | `standard` / `detail` / `text`（1.6.3 纯文字首字，不取 favicon） |
 | `viewMode` | 标准/极简视图 | `standard` | `standard` / `minimal` |
 | `layout` | 卡片布局 | `standard` | `compact` / `standard` / `comfortable` |
 | `onlineMode` | 在线壁纸切换 | `daily` | `daily` / `rotate` / `interval` |

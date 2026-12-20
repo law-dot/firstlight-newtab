@@ -482,6 +482,9 @@ export function bindSettings() {
       syncSettingsUI();
       applySiteMode();
       renderGrid();
+      // 1.6.3：Dock 也跟着重画，否则切换后底栏还挂着旧 favicon。
+      renderDock();
+      if (mode === 'text') toast('纯文字模式：以后不再请求网站图标');
       // 切到详情模式：这次点击本身就是用户手势，可以顺势申请权限
       if (mode === 'detail') {
         const ok = await enableDescriptionsNow();

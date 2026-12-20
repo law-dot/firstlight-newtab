@@ -5,7 +5,8 @@
 // 权限模型：activeTab——点图标这个动作本身就是授权，
 // 只对当前这一个页面临时生效，不申请任何常驻 host 权限。
 import {
-  appendPendingAdd, appendPendingRead, loadGroupList, loadPopupConf, savePopupConf
+  appendPendingAdd, appendPendingRead, loadGroupList, loadPopupConf, savePopupConf,
+  loadTextOnlyIcons
 } from './core/store.js';
 
 const $ = (id) => document.getElementById(id);
@@ -87,14 +88,22 @@ async function init() {
     return;
   }
 
-  // favicon 走扩展自带的 _favicon 通道（manifest 已有 favicon 权限）
-  try {
-    $('fav').src = chrome.runtime.getURL(
-      `/_favicon/?pageUrl=${encodeURIComponent(url)}&size=32`
-    );
-    $('fav').hidden = false;
-  } catch {
-    /* 没有图标就不显示，不影响流程 */
+  if (await loadTextOnlyIcons()) {
+    // 1.6.3 纯文字模式：连扩展自带图标库都不碰，只用当前页标题首字。
+    const letter = document.createElement('span');
+    letter.className = 'favicon fav-text';
+    letter.textContent = String(tab.title || url).trim().charAt(0).toUpperCase() || '?';
+    $('fav').replaceWith(letter);
+  } else {
+    // favicon 走扩展自带的 _favicon 通道（manifest 已有 favicon 权限）
+    try {
+      $('fav').src = chrome.runtime.getURL(
+        `/_favicon/?pageUrl=${encodeURIComponent(url)}&size=32`
+      );
+      $('fav').hidden = false;
+    } catch {
+      /* 没有图标就不显示，不影响流程 */
+    }
   }
   $('host').textContent = new URL(url).hostname;
 

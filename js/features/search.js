@@ -1,5 +1,5 @@
 // 搜索框 + 建议下拉（分组/收藏/历史/引擎）+ 简单计算 + 货币换算
-import { state, persist } from '../core/state.js';
+import { state, persist, textOnlyIcons } from '../core/state.js';
 import {
   $, $$, hostOf, faviconOf, hashHue, fetchWithTimeout, toast
 } from '../core/utils.js';
@@ -718,7 +718,8 @@ function makeSuggestRow(item) {
   } else if (item.type === 'currency') {
     ico.textContent = '¥';
     ico.style.background = '#10b981';
-  } else if (item.favicon) {
+  } else if (item.favicon && !textOnlyIcons()) {
+    // 1.6.3 纯文字模式：建议行也不加载 favicon，直接走下面的首字分支。
     const img = document.createElement('img');
     img.draggable = false;
     img.src = item.favicon;

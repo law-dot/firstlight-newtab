@@ -56,6 +56,12 @@ export function setActiveGroup(id) {
 }
 let lastRememberedGroup = null;
 
+/* 1.6.3 纯文字首字模式：所有「装站点图标」的入口都问这一处。
+   只认 siteMode=text；老备份里没有这个值时 normalizeSettings 会回落到 detail。 */
+export function textOnlyIcons() {
+  return state.data?.settings?.siteMode === 'text';
+}
+
 /* 从网盘恢复 / 本机其它窗口改了数据：整份接收，不顶回旧值。
    1.5.6 及以前这里按 wallpaperAt / isRecentLocalWrite 把本页的壁纸塞回
    next，再 persist() 一次；persist 写的是 state.data（旧数据），于是刚

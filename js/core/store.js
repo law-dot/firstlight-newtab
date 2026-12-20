@@ -637,6 +637,13 @@ export async function saveLastGroupId(id) {
   await kvSet({ [LAST_GROUP_KEY]: { id: String(id || ''), savedAt: Date.now() } });
 }
 
+/* 1.6.3 纯文字模式：弹窗也要遵守同一个开关。
+   只读 settings 一段，不触发 loadData 的整份默认值落盘/迁移。 */
+export async function loadTextOnlyIcons() {
+  const units = await loadUnits();
+  return normalizeSettings(units[sectionKey('settings')]?.v).siteMode === 'text';
+}
+
 /* 弹窗用的轻量分组列表：只要 id/名字/已有网址（查重用）。
    直接读整段 groups 记录，不动其它段。 */
 export async function loadGroupList() {

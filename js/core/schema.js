@@ -109,7 +109,8 @@ export const SETTINGS_FIELDS = Object.freeze([
   { path: 'fxMode', label: '天气动效', category: 'toggle', type: 'enum', default: 'always', values: ['off', 'idle', 'always'], ui: { id: '#fxSeg', control: 'segment' } },
   { path: 'todoMode', label: '待办栏形态', category: 'toggle', type: 'enum', default: 'fab', values: ['fab', 'docked', 'hidden'], ui: { id: '#todoSeg', control: 'segment' } },
   { path: 'dockMode', label: 'Dock 模式', category: 'toggle', type: 'enum', default: 'auto', values: ['auto', 'manual', 'off'], ui: { id: '#dockSeg', control: 'segment' } },
-  { path: 'siteMode', label: '网站卡片形态', category: 'toggle', type: 'enum', default: 'detail', values: ['standard', 'detail'], ui: { id: '#siteSeg', control: 'segment' } },
+  // 1.6.3：text = 纯文字首字模式，卡片/Dock/搜索建议/弹窗都不请求 favicon。
+  { path: 'siteMode', label: '网站卡片形态', category: 'toggle', type: 'enum', default: 'detail', values: ['standard', 'detail', 'text'], ui: { id: '#siteSeg', control: 'segment' } },
   { path: 'viewMode', label: '标准 / 极简视图', category: 'toggle', type: 'enum', default: 'standard', values: ['standard', 'minimal'] },
   { path: 'layout', label: '卡片布局', category: 'toggle', type: 'enum', default: 'standard', values: ['compact', 'standard', 'comfortable'], ui: { id: '#layoutSeg', control: 'segment' } },
   { path: 'onlineMode', label: '在线壁纸切换方式', category: 'toggle', type: 'enum', default: 'daily', values: ['daily', 'rotate', 'interval'], ui: { id: '#onlineMode', control: 'segment' } },
