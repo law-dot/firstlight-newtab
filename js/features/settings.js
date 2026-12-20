@@ -482,6 +482,8 @@ export function bindSettings() {
       syncSettingsUI();
       applySiteMode();
       renderGrid();
+      // 1.6.5：圆形极简下 Dock 也变正圆，切档要一起重画
+      renderDock();
       // 切到详情模式：这次点击本身就是用户手势，可以顺势申请权限
       if (mode === 'detail') {
         const ok = await enableDescriptionsNow();

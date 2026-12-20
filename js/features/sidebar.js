@@ -127,12 +127,15 @@ export function currentGroup() {
   return state.data.groups.find((g) => g.id === state.activeGroupId) || state.data.groups[0];
 }
 
-/* 网站卡片显示形态：standard 标准（图标+标题）/ detail 详情（多一行简介）。
-   纯文字是旁边的独立开关（siteTextOnly），只决定图标位要不要取图标，
-   不改变这里的卡片形态——两种形态都能叠「不取图标 + 首字」。 */
+/* 网站卡片显示形态：standard 只看名字 / detail 名字+简介 / circle 圆形极简。
+   横版两档统一 2.4:1；circle 是 88px 圆 + 下方网站名，没有简介和卡片外框。
+   纯文字是旁边的独立开关（siteTextOnly），只决定图标位要不要取图标——
+   三档都能叠「不取图标 + 首字」，circle 的圆里也一样。 */
 export function applySiteMode() {
-  const mode = state.data.settings.siteMode === 'standard' ? 'standard' : 'detail';
+  const raw = state.data.settings.siteMode;
+  const mode = raw === 'standard' || raw === 'circle' ? raw : 'detail';
   document.body.classList.toggle('site-detail', mode === 'detail');
+  document.body.classList.toggle('site-circle', mode === 'circle');
 }
 
 /* 布局密度：compact 紧凑 / standard 标准 / comfortable 宽松，影响卡片间距与高度 */
@@ -154,11 +157,11 @@ export function renderGrid() {
   const grid = $('#grid');
   grid.textContent = '';
   const group = currentGroup();
-  const detail = state.data.settings.siteMode === 'detail';
+  const mode = state.data.settings.siteMode;
   resetDescObserver();
   if (!group) return;
 
-  group.sites.forEach((site) => grid.append(makeCard(site, group, detail)));
+  group.sites.forEach((site) => grid.append(makeCard(site, group, mode)));
   // 首启动引导：先把「这些是示例网站」讲清楚（上方提示条），
   // 关掉之后缩成卡片区里的一个小格子，导入过一次就彻底收起。
   const noteShown = syncImportNote();
@@ -168,7 +171,8 @@ export function renderGrid() {
   grid.append(makeAddTile(group));
 }
 
-function makeCard(site, group, detail) {
+function makeCard(site, group, mode) {
+  const detail = mode === 'detail';
   const card = document.createElement('a');
   card.className = 'card';
   card.href = site.url;
@@ -221,9 +225,16 @@ function makeCard(site, group, detail) {
 
   acts.append(edit, del);
 
-  // 1.3.0 详情模式：左「品牌色块 .tile」+ 右「信息板 .info」；标准模式保持图标+名字横排。
-  // 色块底色由 utils.installIcon / applyBrandColor 按图标主色上（首字兜底走 letterColor 哈希色）
-  if (detail) {
+  // 1.3.0 详情模式：左「品牌色块 .tile」+ 右「信息板 .info」；标准模式图标+名字横排。
+  // 1.6.5 圆形极简：一个 .tile 圆包住图标，下面只有名字——简介根本不生成。
+  // 三档都走同一个 installIcon + textOnlyIcons()，圆里是首字还是 favicon 由纯文字开关决定。
+  if (mode === 'circle') {
+    const tile = document.createElement('div');
+    tile.className = 'tile';
+    tile.append(ico);
+    installIcon(ico, site, { textOnly: textOnlyIcons() });
+    card.append(tile, name, acts);
+  } else if (detail) {
     const tile = document.createElement('div');
     tile.className = 'tile';
     const info = document.createElement('div');

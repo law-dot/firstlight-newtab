@@ -59,8 +59,8 @@
 | `fxMode` | 天气动效 | `always` | `off` / `idle` / `always` |
 | `todoMode` | 待办栏形态 | `fab` | `fab` / `docked` / `hidden` |
 | `dockMode` | Dock 模式 | `auto` | `auto` / `manual` / `off` |
-| `siteMode` | 网站卡片 | `detail` | `standard` / `detail` |
-| `siteTextOnly` | 纯文字开关（1.6.4） | `false` | `true` = 不取图标、只用首字；与 `siteMode` 独立 |
+| `siteMode` | 网站卡片 | `detail` | `standard`（只看名字）/ `detail`（名字+简介）/ `circle`（1.6.5 圆形极简：88px 圆 + 下方网站名）。横版两档统一 2.4:1 |
+| `siteTextOnly` | 纯文字开关（1.6.4） | `false` | `true` = 不取图标、只用首字；与 `siteMode` 三档都独立，圆形极简的圆里也遵守 |
 | `viewMode` | 标准/极简视图 | `standard` | `standard` / `minimal` |
 | `layout` | 卡片布局 | `standard` | `compact` / `standard` / `comfortable` |
 | `onlineMode` | 在线壁纸切换 | `daily` | `daily` / `rotate` / `interval` |

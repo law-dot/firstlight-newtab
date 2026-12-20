@@ -315,11 +315,12 @@
 
     <section class="field">
       <label>网站卡片</label>
-      <div class="seg" id="siteSeg">
+      <div class="seg seg-3" id="siteSeg">
         <button data-val="standard" type="button">只看名字</button>
         <button data-val="detail" type="button">名字 + 简介</button>
+        <button data-val="circle" type="button">圆形极简</button>
       </div>
-      <p class="hint">简介会自动获取；也可以在编辑网站时自己写一句。忘了网站叫什么时，搜简介也能搜到。</p>
+      <p class="hint">前两档是 2.4:1 横版卡片；圆形极简只有 88px 的圆和下方网站名。简介会自动获取，也能自己写一句；搜简介能搜到网站。</p>
     </section>
 
     <section class="field switch-row">
@@ -328,7 +329,7 @@
         <input id="textOnlyToggle" type="checkbox">
         <span></span>
       </label>
-      <p class="hint">打开后不再取网站图标：卡片、Dock、搜索建议和收藏弹窗都只用网站名的第一个字。与上面的「只看名字 / 名字 + 简介」独立，关掉就恢复图标，不改卡片形态。</p>
+      <p class="hint">打开后不再取网站图标：卡片、Dock、搜索建议和收藏弹窗都只用网站名的第一个字。与上面的三种卡片形态独立——圆形极简的圆里也会跟着变成首字；关掉就恢复网站图标。</p>
     </section>
 
     <section class="field">

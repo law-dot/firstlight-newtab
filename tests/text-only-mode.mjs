@@ -54,13 +54,13 @@ const { installIcon } = await import('../js/core/utils.js');
 console.log('[1] 独立开关的定义');
 const modeField = FIELD_BY_PATH.get('siteMode');
 const toggleField = FIELD_BY_PATH.get('siteTextOnly');
-ok('siteMode 回到原来的两档', JSON.stringify(modeField?.values) === JSON.stringify(['standard', 'detail']), JSON.stringify(modeField?.values));
+ok('siteMode 仍与纯文字正交（三档形态，无 text 档）', JSON.stringify(modeField?.values) === JSON.stringify(['standard', 'detail', 'circle']), JSON.stringify(modeField?.values));
 ok('siteTextOnly 是独立 bool 字段', toggleField?.type === 'bool' && toggleField?.category === 'toggle');
 ok('默认关闭', toggleField?.default === false);
 ok('开关控件是 #textOnlyToggle（checked）', toggleField?.ui?.id === '#textOnlyToggle' && toggleField?.ui?.control === 'checked');
 const newtab = src('newtab.html');
 ok('设置面板有独立开关', /<input id="textOnlyToggle" type="checkbox">/.test(newtab));
-ok('卡片形态仍只有两档', !/data-val="text"/.test(newtab) && (newtab.match(/id="siteSeg"[\s\S]{0,200}?<\/div>/) || [''])[0].split('data-val=').length === 3);
+ok('卡片形态是 standard/detail/circle 三档，没有 text 档', !/data-val="text"/.test(newtab) && (newtab.match(/id="siteSeg"[\s\S]{0,240}?<\/div>/) || [''])[0].split('data-val=').length === 4 && /data-val="circle"/.test(newtab));
 ok('整份设置仍进快照', isSnapshotKey(sectionKey('settings')));
 ok('老备份缺字段时默认关闭', normalizeSettings({ siteMode: 'detail' }).siteTextOnly === false);
 
