@@ -59,7 +59,8 @@ ok('圆形极简仍是 settings 段字段，随快照备份', /path: 'siteMode'/
 
 console.log('\n[2] 横版统一 2.4:1');
 ok('详情页基准 284×118', /body\.site-detail \{ --site-min: 284px; --site-rows: 118px; \}/.test(css));
-ok('只看名字档基准 284×118', /body:not\(\.site-detail\):not\(\.site-circle\) \{ --site-min: 284px; --site-rows: 118px; \}/.test(css));
+ok('只看名字档恢复原大小 180×75（2.4:1）', /body:not\(\.site-detail\):not\(\.site-circle\) \{ --site-min: 180px; --site-rows: 75px; \}/.test(css));
+ok('只看名字档不再随布局密度改尺寸', !/body\.layout-(compact|comfortable):not\(\.site-detail\):not\(\.site-circle\)/.test(css));
 ok('紧凑档 240×100', /body\.layout-compact\.site-detail \{ --site-min: 240px; --site-rows: 100px; \}/.test(css));
 ok('宽松档 320×133', /body\.layout-comfortable\.site-detail \{ --site-min: 320px; --site-rows: 133px; \}/.test(css));
 ok('色块宽度继续跟随卡高（正方形）', /width: calc\(var\(--site-rows\) - 2px\)/.test(css));

@@ -1385,11 +1385,10 @@ body.editing .card:hover .acts { opacity: 1; }
 
 /* ---------- 网站卡片三模式 × 布局密度（CSS 变量驱动） ----------
    --site-min：卡片最小宽度；--site-rows：卡片高度；--grid-gap：行列间距。
-   1.6.5：横版两档统一 2.4:1（标准 284×118 / 紧凑 240×100 / 宽松 320×133）；
-   圆形极简是另一种形态，尺寸单独在下面一段定义。 */
-body:not(.site-detail):not(.site-circle) { --site-min: 284px; --site-rows: 118px; }
-body.layout-compact:not(.site-detail):not(.site-circle) { --site-min: 240px; --site-rows: 100px; }
-body.layout-comfortable:not(.site-detail):not(.site-circle) { --site-min: 320px; --site-rows: 133px; }
+   1.6.7：「只看名字」档恢复原来的 180px 宽（原来 180×64），只按 2.4:1
+   把高度调成 75px；紧凑/宽松沿用原来的做法，只改间距不改卡片尺寸。
+   「名字 + 简介」档保持 284×118（2.4:1）；圆形极简另在下面定义。 */
+body:not(.site-detail):not(.site-circle) { --site-min: 180px; --site-rows: 75px; }
 body.layout-compact { --grid-gap: 6px; }
 body.layout-comfortable { --grid-gap: 30px; }
 
@@ -1523,7 +1522,7 @@ body.site-detail .card.add { font-size: 26px; }
 /* ---------- 1.2.2：只看名字（standard）改成「图标左、名字右」横排 ----------
    详情模式（site-detail）在上一段单独一套：左品牌色块 + 右信息板。
    选择器都带 .card 前缀：Dock 也用 .ico，不加前缀会把 Dock 图标一起放成 48px。 */
-/* 尺寸基准统一在上面「网站卡片三模式」段，标准档现在是 284×118（2.4:1）。
+/* 尺寸基准统一在上面「网站卡片三模式」段，标准档恢复 180×75（2.4:1）。
    下面只管标准档的排布：图标左、名字右。 */
 body:not(.site-detail):not(.site-circle) .card {
   flex-direction: row;
