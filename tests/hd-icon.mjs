@@ -1,6 +1,6 @@
-/* 回归：1.6.8 高清图标（apple-touch-icon 直取 + 两阶段加载 + 缓存去重）。
-   静态断言覆盖：回退链、两阶段、缓存键与快照隔离、纯文字零请求；
-   行为断言覆盖：命中高清后静默替换、同 origin 只探测一次（不再重复请求）。
+/* 回归：1.6.9 高清图标——高清优先、取不到就文字 + 图片本体本地缓存 + 同域去重。
+   静态断言覆盖回退链、首字终态、IndexedDB 本体、缓存隔离；
+   行为断言覆盖命中存本体、同域不重探测、无高清落文字、纯文字零请求。
    跑法：node tests/hd-icon.mjs */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -13,47 +13,57 @@ const ok = (name, cond, extra = '') => {
 const src = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 const utils = src('js/core/utils.js');
 const schema = src('js/core/schema.js');
+const fn = utils.slice(utils.indexOf('export async function installIcon'));
+const zhihuHd = utils.match(/'zhihu\.com': '([^']+)'/)[1];
+const biliHd = utils.match(/'bilibili\.com': '([^']+)'/)[1];
 
 console.log('[1] 高清来源与回退链');
 ok('登记了已知站点的 CDN 高清地址表', /const KNOWN_HD_ICONS = \{/.test(utils));
-ok('含老毛桃之外的主流站点（B站/知乎/淘宝）', /'bilibili\.com'/.test(utils) && /'zhihu\.com'/.test(utils) && /'taobao\.com'/.test(utils));
+ok('含 B站/知乎/淘宝', /'bilibili\.com'/.test(utils) && /'zhihu\.com'/.test(utils) && /'taobao\.com'/.test(utils));
 ok('回退链含 apple-touch-icon.png', /\/apple-touch-icon\.png/.test(utils));
 ok('回退链含 precomposed 变体', /\/apple-touch-icon-precomposed\.png/.test(utils));
-ok('两个标准路径都在候选数组里', /u\.origin \+ '\/apple-touch-icon\.png'/.test(utils) && /u\.origin \+ '\/apple-touch-icon-precomposed\.png'/.test(utils));
-ok('用 img 取图，不需要新增主机权限', /document\.createElement\('img'\)/.test(utils) && !/fetch\(/.test(utils.slice(utils.indexOf('function resolveAppleIcon'), utils.indexOf('/* 浏览器自带图标库'))));
+ok('用 img 探测，不新增主机权限', /document\.createElement\('img'\)/.test(utils) && /probeHdUrl\(candidates\)/.test(utils));
 
-console.log('\n[2] 两阶段加载：先快图，后高清静默替换');
-const fn = utils.slice(utils.indexOf('export async function installIcon'));
-ok('第一阶段：_favicon / favicon 快图先上', /fastSrc = fav/.test(fn) && /fastSrc = faviconOf/.test(fn));
-ok('第二阶段：resolveAppleIcon 后替换', /resolveAppleIcon\(site\.url\)\.then/.test(fn));
-ok('高清阶段不阻塞（无 await resolve）', !/await resolveAppleIcon/.test(fn));
-ok('高清替换是新建 img', /const hdImg = makeImg\(hd, 'fav'\)/.test(fn));
-ok('替换前检查节点仍在 DOM', /ico\.isConnected === false/.test(fn));
-ok('失败停在快图不倒退', /\.catch\(\(\) => \{ \/\* 高清失败就停在快图/.test(fn));
-ok('自定义图标最高优先，不走高清探测', /if \(customIcon\) \{[\s\S]{0,200}?return;/.test(fn));
+console.log('\n[2] 高清优先，取不到就文字');
+ok('不再用 _favicon / favicon 快图', !/chromeFavicon\(site\.url\)/.test(fn) && !/faviconOf\(site\.url\)/.test(fn));
+ok('没有 150ms 首字定时器', !/letterTimer/.test(fn));
+ok('首字立即落位，早于高清解析', fn.indexOf('paintLetter(ico, site)') < fn.indexOf('resolveAppleIcon(site.url)'));
+ok('高清命中后才替换首字', /img\.onload = \(\) => mount\(img\)/.test(fn));
+ok('解析失败保持首字不倒退', /\.catch\(\(\) => \{ \/\* 解析失败：保持首字/.test(fn));
+ok('自定义图标最高优先', /if \(customIcon\) \{[\s\S]{0,200}?return;/.test(fn));
 
-console.log('\n[3] 缓存去重：同 origin 只探测一次');
+console.log('\n[3] 本体本地缓存（图标储存文件夹）');
+ok('IndexedDB 键前缀 icon:', /const ICON_BLOB_PREFIX = 'icon:'/.test(utils));
+ok('命中后写 IndexedDB', /await putBlob\(ICON_BLOB_PREFIX \+ key, blob\)/.test(utils));
+ok('重载先读 IndexedDB', /await getBlob\(ICON_BLOB_PREFIX \+ key\)/.test(utils));
+ok('本体直读用 objectURL', /if \(hit\.objectUrl\) show\(hit\.objectUrl, hit\.url\)/.test(fn));
+ok('本体损坏退回 URL 再试', /show\(hit\.objectUrl, hit\.url\)/.test(fn));
+ok('抓本体校验类型与体积', /res\.headers\.get\('content-type'\)/.test(utils) && /blob\.size >= 128/.test(utils));
+ok('无 CORS 时静默降级为只记 URL', /catch \{ return null; \}/.test(utils.slice(utils.indexOf('async function fetchIconBlob'), utils.indexOf('/* 补齐本体'))));
+
+console.log('\n[4] 并发去重与缓存隔离');
+ok('pendingIcons 防同域多卡同时探测', /pendingIcons\.has\(key\)/.test(utils) && /pendingIcons\.set\(key, task\)/.test(utils));
+ok('缓存 Promise 而非布尔标记', /hdCachePromise = new Promise/.test(utils));
 ok('解析结果写本机键', /const ICON_HD_KEY = 'monk\.iconhd\.v1'/.test(utils));
-ok('内存 Map 先查命中', /if \(appleIconCache\.has\(key\)\) return appleIconCache\.get\(key\)/.test(utils));
-ok('读缓存填充内存 Map', /for \(const \[k, url\] of Object\.entries\(v\)\)/.test(utils));
-ok('找不到也缓存 null（避免再探测）', /appleIconCache\.set\(key, null\)/.test(utils) && /saveHdCache\(key, null\)/.test(utils));
-ok('找到后落盘', /saveHdCache\(key, url\)/.test(utils));
+ok('找不到也记 null（不再重试）', /appleIconCache\.set\(key, null\)/.test(utils));
 ok('缓存键登记在 schema 本机键', /key: 'monk\.iconhd\.v1'/.test(schema));
 const { isSnapshotKey } = await import('../js/core/schema.js');
 ok('缓存键不进快照', isSnapshotKey('monk.iconhd.v1') === false);
 ok('DATA.md 已登记缓存键', /monk\.iconhd\.v1/.test(src('DATA.md')));
 
-console.log('\n[4] 纯文字开关下零请求');
+console.log('\n[5] 纯文字开关零请求');
 ok('纯文字开关最早返回', /if \(opts\.textOnly\) \{[\s\S]{0,120}?paintLetter\(ico, site\);[\s\S]{0,40}?return;/.test(utils));
 ok('开关分支早于高清探测', fn.indexOf('if (opts.textOnly)') < fn.indexOf('resolveAppleIcon(site.url)'));
-ok('缓存读取只在 resolveAppleIcon 内发生', !/if \(opts\.textOnly\)[\s\S]{0,300}?loadHdCache/.test(fn));
+ok('不触碰本体缓存', !/if \(opts\.textOnly\)[\s\S]{0,300}?getBlob/.test(fn));
 
-/* 行为验证：mock 出可触发 onload/onerror 的 img，跑一遍 installIcon。
-   验证（a）高清命中后替换（b）缓存命中不再发第二次探测请求。 */
-console.log('\n[5] 行为验证：替换与去重');
-const created = [];
-let historyCalls = 0;
-const probes = [];
+/* ---------- 行为验证：mock 出 DOM / fetch / IndexedDB / storage ---------- */
+console.log('\n[6] 行为验证：存本体、不重探测、无高清落文字');
+const hdUrls = new Set([zhihuHd, biliHd]);
+const probes = [];       // 探测请求（只有解析阶段才算）
+const allSrc = [];       // 所有 src 赋值
+const blobs = new Map(); // IndexedDB 模拟
+const storeData = {};
+const tick = () => new Promise((r) => setTimeout(r, 30));
 
 function makeEl(tag = 'div') {
   const e = {
@@ -65,53 +75,107 @@ function makeEl(tag = 'div') {
     remove() {}, addEventListener() {}
   };
   if (tag === 'img') {
-    // src 赋值后 microtask 触发 onload：缓存表里的 URL 视为可加载
     Object.defineProperty(e, 'src', {
       get() { return this._src || ''; },
       set(v) {
         this._src = v;
-        probes.push(v);
-        queueMicrotask(() => { if (this.onload) this.onload(); });
+        allSrc.push(v);
+        queueMicrotask(() => {
+          // 探测 img 没有 class；显示 img 带 fav，一律视为加载成功
+          if (this.className === 'fav') { if (this.onload) this.onload(); return; }
+          if (hdUrls.has(v)) { probes.push(v); if (this.onload) this.onload(); }
+          else if (this.onerror) this.onerror();
+        });
       }
     });
   }
   return e;
 }
+
 globalThis.document = { createElement: makeEl, body: makeEl('body'), querySelector: () => null };
 globalThis.getComputedStyle = () => ({ getPropertyValue: () => '#7c6cf6' });
+globalThis.URL.createObjectURL = (b) => `blob:mock/${b.size}`;
+globalThis.fetch = async (url) => {
+  if (!hdUrls.has(url)) throw new Error('CORS blocked');
+  return {
+    ok: true,
+    headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'image/png' : null) },
+    blob: async () => ({ size: 5000 })
+  };
+};
+globalThis.indexedDB = {
+  open() {
+    const req = {};
+    queueMicrotask(() => {
+      req.result = {
+        createObjectStore() {},
+        transaction() {
+          const tx = {
+            objectStore: () => ({
+              put(value, key) {
+                const r = {};
+                queueMicrotask(() => { blobs.set(key, value); if (r.onsuccess) r.onsuccess(); });
+                return r;
+              },
+              get(key) {
+                const r = {};
+                queueMicrotask(() => { r.result = blobs.get(key) || null; if (r.onsuccess) r.onsuccess(); });
+                return r;
+              }
+            })
+          };
+          queueMicrotask(() => { if (tx.oncomplete) tx.oncomplete(); });
+          return tx;
+        }
+      };
+      if (req.onupgradeneeded) req.onupgradeneeded();
+      if (req.onsuccess) req.onsuccess();
+    });
+    return req;
+  }
+};
 globalThis.chrome = {
   runtime: { id: 'test', getURL: (p) => `chrome-extension://test${p}` },
-  history: { getVisits() { historyCalls += 1; return Promise.resolve([]); }, search() { historyCalls += 1; return Promise.resolve([]); } },
-  storage: { local: { get() { return Promise.resolve({}); }, set() { return Promise.resolve(); } } }
+  storage: { local: {
+    get(k) { return Promise.resolve({ [k]: storeData[k] }); },
+    set(o) { Object.assign(storeData, o); return Promise.resolve(); }
+  } }
 };
+
 const { installIcon } = await import('../js/core/utils.js');
 
-const ico = makeEl('div');
-await installIcon(ico, { title: '知乎', url: 'https://www.zhihu.com/', icon: '' }, { textOnly: false });
-ok('浏览器图标库照常查询', historyCalls > 0, String(historyCalls));
-// 等两阶段都跑完
-await new Promise((r) => setTimeout(r, 20));
-const zhihuHd = utils.match(/'zhihu\.com': '([^']+)'/)[1];
-ok('探测请求了知乎的已知高清 URL', probes.includes(zhihuHd), probes.join(','));
-ok('最终图标是高清图', ico.children.some((c) => c.src === zhihuHd), ico.children.map((c) => c.src).join(','));
+// 首次命中：首字先落，高清本体存进本地，最终显示 blob
+const ico1 = makeEl('div');
+await installIcon(ico1, { title: '知乎', url: 'https://www.zhihu.com/', icon: '' }, { textOnly: false });
+ok('首字立即落位', ico1.textContent === '知', ico1.textContent);
+await tick();
+ok('探测到知乎 CDN 高清图', probes.includes(zhihuHd), probes.join(','));
+ok('最终显示本地本体', ico1.children.length === 1 && ico1.children[0].src === 'blob:mock/5000', ico1.children.map((c) => c.src).join(','));
+ok('图片本体存入 icon:<origin>', blobs.has('icon:https://www.zhihu.com'), [...blobs.keys()].join(','));
+ok('本机键记下已确认 URL', storeData['monk.iconhd.v1']?.['https://www.zhihu.com'] === zhihuHd);
 
+// 同 origin 第二张卡：不重复探测，直接读本地本体
 const probesBefore = probes.length;
 const ico2 = makeEl('div');
 await installIcon(ico2, { title: '知乎2', url: 'https://www.zhihu.com/other', icon: '' }, { textOnly: false });
-await new Promise((r) => setTimeout(r, 20));
-// 缓存命中后仍会设一次 img.src 显示图（走浏览器 HTTP 缓存），但不再有「探测」请求：
-// 第一次探测时 probes 里是 zhihuHd；第二次的候选探测（apple-touch-icon / precomposed）应为空。
-// 首次：probe.src=zhihuHd（探测 1 次）+ hdImg.src=zhihuHd（显示 1 次）= 2 次；
-// 缓存命中：只留显示那 1 次，探测那次消失 —— 这就是「不再重复取」的证据。
-const newHd = probes.slice(probesBefore).filter((u) => u === zhihuHd);
-ok('同 origin 第二次不再发探测（高清 URL 只设 1 次）', newHd.length === 1, `${newHd.length} 次: ${newHd.join(',')}`);
+await tick();
+ok('同 origin 不再发探测请求', probes.length === probesBefore, `${probes.length - probesBefore} 次`);
+ok('第二张卡也直读本地本体', ico2.children[0]?.src === 'blob:mock/5000', ico2.children.map((c) => c.src).join(','));
 
-const probesBefore2 = probes.length;
+// 取不到高清：一直停在首字，不倒退到模糊 favicon
 const ico3 = makeEl('div');
-await installIcon(ico3, { title: '老毛桃', url: 'https://www.laomaotao.net/', icon: '' }, { textOnly: true });
-await new Promise((r) => setTimeout(r, 20));
-ok('纯文字开关：零取图请求', probes.length === probesBefore2, probes.slice(probesBefore2).join(','));
-ok('纯文字开关：落首字', ico3.textContent === '老', ico3.textContent);
+await installIcon(ico3, { title: '老毛桃', url: 'https://www.laomaotao.net/', icon: '' }, { textOnly: false });
+await tick();
+ok('无高清：保持首字文字', ico3.textContent === '老' && ico3.children.length === 0, `${ico3.textContent}/${ico3.children.length}`);
+ok('无高清：记 null 避免反复重试', storeData['monk.iconhd.v1']?.['https://www.laomaotao.net'] === null);
+
+// 纯文字开关：连探测都不发
+const allBefore = allSrc.length;
+const ico4 = makeEl('div');
+await installIcon(ico4, { title: 'B站', url: 'https://www.bilibili.com/', icon: '' }, { textOnly: true });
+await tick();
+ok('纯文字：零取图请求', allSrc.length === allBefore, allSrc.slice(allBefore).join(','));
+ok('纯文字：落首字', ico4.textContent === 'B', ico4.textContent);
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 process.exitCode = fail ? 1 : 0;

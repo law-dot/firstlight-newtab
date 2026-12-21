@@ -96,8 +96,9 @@ state.data.settings.siteTextOnly = false;
 ok('circle + 开关关 → 判定为取图标', textOnlyIcons() === false);
 created.length = 0; historyCalls = 0;
 await installIcon(el(), { ...site }, { textOnly: textOnlyIcons() });
-ok('圆里恢复网站图标', created.includes('img'), created.join(','));
-ok('关掉后照常查图标库', historyCalls > 0, String(historyCalls));
+await new Promise((r) => setTimeout(r, 20));
+ok('圆里恢复高清探测', created.includes('img'), created.join(','));
+ok('关掉后不再查浏览器图标库（改走高清）', historyCalls === 0, String(historyCalls));
 ok('切换纯文字开关时卡片重画（圆会跟着换）', /#textOnlyToggle'\)\.addEventListener\('change'[\s\S]{0,220}?renderGrid\(\)/.test(settings));
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

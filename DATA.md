@@ -146,7 +146,8 @@
 | `monk.pendingadds.v1` | 弹窗收藏的瞬态队列 | popup 与 newtab 两个运行环境间的接力，读完即删 |
 | `monk.pendingreads.v1` | 弹窗「加入稍后读」队列 | 同上 |
 | `monk.feedcache.v1` | RSS 条目抓取缓存 | 各机自己重抓即可 |
-| `monk.iconhd.v1` | 高清图标解析缓存：`{ origin: url \| null }`（1.6.8） | 各机自己探测即可；命中一次即存，下次开页直接读、不再重复请求 |
+| `monk.iconhd.v1` | 高清图标解析结果：`{ origin: url \| null }`（1.6.8 起，1.6.9 兼容原格式） | 各机自己探测即可；`null` 表示确认没有高清，下次开页直接落首字、不再重试 |
+| IndexedDB `monk/files` 的 `icon:<origin>` | 高清图标**图片本体** blob（1.6.9） | 本机缓存，不进快照；命中后 `objectURL` 直出、零网络请求。跨域读不到本体时留空，凭上一条的 URL 直接显示高清图 |
 | `monk.cloudpre.v1` | 覆盖前快照（撤销票据） | 1.5.5 起撤销功能已删，键成为遗留 |
 | `monk.migrate.backup.v1` | 旧版数据迁移备份 | 一次性回捞用 |
 | `monk.data.v1` | 1.4.1 前的单 blob 旧格式 | 迁完即删，残留无害（`monk.groups.v1` 是 1.6.0 起的整段分组主键，**进快照**，见第三节） |

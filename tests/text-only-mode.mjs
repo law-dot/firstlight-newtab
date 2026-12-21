@@ -94,10 +94,12 @@ created.length = 0;
 historyCalls = 0;
 const icoNormal = el();
 state.data.settings.siteTextOnly = false;
-// 普通模式用「没填自定义图标」的站点，才会走图标库 / favicon 那条路
+// 1.6.9：关掉开关走高清探测，首字立即落位；不再查浏览器图标库
 await installIcon(icoNormal, { ...site, icon: '' }, { textOnly: textOnlyIcons() });
-ok('开关关：仍会建 img', created.includes('img'), created.join(','));
-ok('开关关：仍查图标库', historyCalls > 0, String(historyCalls));
+ok('开关关：立即落首字（取不到高清时的最终态）', icoNormal.textContent === '百', icoNormal.textContent);
+await new Promise((r) => setTimeout(r, 20));
+ok('开关关：会建 img 探测高清', created.includes('img'), created.join(','));
+ok('开关关：不再查浏览器图标库', historyCalls === 0, String(historyCalls));
 
 console.log('\n[4] 各入口都接上开关');
 const dock = src('js/features/dock.js');
