@@ -322,12 +322,25 @@ export async function applyWallpaper({ advanceOnline = false } = {}) {
   };
 
   if (wallpaper.type === 'image') {
-    const blob = await getWallpaper();
-    if (ticket !== applySeq) return; // 等图期间又换了壁纸：这次结果作废
-    if (blob) {
-      put(`image:${blob.size}:${blob.type}`, () => {
-        state.bgUrl = URL.createObjectURL(blob);
-        bg.style.backgroundImage = `url("${state.bgUrl}")`;
+    /* 1.6.0：自定义壁纸的 dataURL 存在 settings.wallpaper.data，随整包快照走。
+       老版本只有 IndexedDB 里的 blob——首次读到时转 dataURL 回填一次，
+       之后就跟着备份走，换机不再丢图。IndexedDB 仍留作本机缓存。 */
+    let dataUrl = wallpaper.data || '';
+    if (!dataUrl) {
+      const blob = await getWallpaper();
+      if (ticket !== applySeq) return;
+      if (blob) {
+        dataUrl = await blobToDataURL(blob);
+        if (dataUrl) {
+          state.data.settings.wallpaper.data = dataUrl;
+          persist();
+        }
+      }
+    }
+    if (ticket !== applySeq) return;
+    if (dataUrl) {
+      put(`image:${hashKey(dataUrl)}`, () => {
+        bg.style.backgroundImage = `url("${dataUrl}")`;
         bg.style.backgroundColor = '#12141a';
       });
     } else {
@@ -683,10 +696,13 @@ async function onWallpaperPicked(e) {
 
   try {
     const blob = await compressImage(file);
+    // 1.6.0：dataURL 存进设置段，随整包快照上云；IndexedDB 留作本机运行缓存
+    const dataUrl = await blobToDataURL(blob);
     await putWallpaper(blob);
     setWallpaper({
       type: 'image',
       value: '',
+      data: dataUrl,
       blur: state.data.settings.wallpaper.blur ?? 12
     });
     toast('壁纸已更新');
@@ -694,6 +710,15 @@ async function onWallpaperPicked(e) {
     console.error(err);
     toast('图片处理失败');
   }
+}
+
+function blobToDataURL(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
 }
 
 async function compressImage(file) {

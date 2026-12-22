@@ -1,5 +1,5 @@
 // 设置抽屉：主题/引擎/待办/Dock/待机/动效开关 + 数据同步 + 数据导入导出 + 边缘交互
-import { state, persist } from '../core/state.js';
+import { state, persist, setActiveGroup } from '../core/state.js';
 import { $, $$, toast } from '../core/utils.js';
 import {
   normalize, makeDefault, clearWallpaper,
@@ -17,6 +17,7 @@ import { applyDockMode, renderDock } from './dock.js';
 import { applySiteMode, applyLayout, renderGrid } from './sidebar.js';
 import { enableDescriptionsNow, bindDescNote } from './sitedesc.js';
 import { bindBookmarkImport } from './bookmarkimport.js';
+import { bindBookmarkExport } from './bookmarkexport.js';
 // 日历订阅管理已迁到 RSS 页（js/features/calui.js），设置面板只留核心偏好
 import { renderAll, HOTKEY_DEFS, normalizeHotkey, getHotkeys, displayHotkey, findHotkeyConflict, setHotkey, resetHotkey } from '../app.js';
 import { checkForUpdate, judge, relTime, getCached, RELEASES_URL } from '../core/update.js';
@@ -315,21 +316,19 @@ async function pullFromRemote() {
     return;
   }
   state.data = await loadData();
-  state.activeGroupId = state.data.groups[0]?.id ?? null;
+  setActiveGroup(state.data.groups[0]?.id ?? null);
   renderAll();
   applyTheme();
   await applyWallpaper();
   refreshWeather();
   syncConf = await loadSyncConf();
   paintSyncUI();
-  if (res.migrated) {
-    const from = res.migrated === 'split' ? '1.5.1 分文件备份' : '旧版单文件备份';
-    toast(
-      `已从${from}恢复 ${res.count} 项数据${res.converted ? '，并已转换成新快照' : '（转换失败，下次恢复会再迁移一次）'}`,
-      6000
-    );
+  // 说清楚这份备份里有没有分组：老备份受单条 8KB 限制，分组段常常没存上去，
+  // 恢复后「城市回来了、标签页没回来」不是同步坏了，是那份备份当年没装进分组。
+  if (!res.hasGroups) {
+    toast('已从网盘恢复，但这份备份里没有分组数据（老版本受容量限制没存上）。当前显示的是默认分组。', 6500);
   } else {
-    toast(`已从网盘恢复 ${res.count} 项数据`);
+    toast(`已从网盘恢复 ${res.count} 项数据 · ${res.groupsInSnap} 个分组`, 4500);
   }
 }
 
@@ -388,7 +387,7 @@ async function importData(e) {
 
   try {
     state.data = normalize(JSON.parse(await file.text()));
-    state.activeGroupId = state.data.groups[0].id;
+    setActiveGroup(state.data.groups[0].id);
     persist();
     renderAll();
     await applyWallpaper();
@@ -402,7 +401,7 @@ async function importData(e) {
 async function resetAll() {
   if (!confirm('恢复默认？当前分组、待办与壁纸都会被清空。')) return;
   state.data = makeDefault();
-  state.activeGroupId = state.data.groups[0].id;
+  setActiveGroup(state.data.groups[0].id);
   await clearWallpaper();
   persist();
   renderAll();
@@ -484,12 +483,24 @@ export function bindSettings() {
       syncSettingsUI();
       applySiteMode();
       renderGrid();
+      // 1.6.5：圆形极简下 Dock 也变正圆，切档要一起重画
+      renderDock();
       // 切到详情模式：这次点击本身就是用户手势，可以顺势申请权限
       if (mode === 'detail') {
         const ok = await enableDescriptionsNow();
         if (!ok) toast('没拿到网站访问权限，简介会先用标题和域名兜底');
       }
     });
+  });
+
+  /* 1.6.4 纯文字开关：与 siteSeg 完全独立，只切图标来源，不碰卡片形态。
+     两个入口都要重画：卡片（含详情卡色块）和 Dock。 */
+  $('#textOnlyToggle').addEventListener('change', (e) => {
+    state.data.settings.siteTextOnly = !!e.target.checked;
+    persist();
+    renderGrid();
+    renderDock();
+    toast(state.data.settings.siteTextOnly ? '已开启纯文字：不再取网站图标' : '已恢复网站图标');
   });
 
   $$('#layoutSeg button').forEach((btn) => {
@@ -562,6 +573,7 @@ export function bindSettings() {
 
   bindDescNote();
   bindBookmarkImport();
+  bindBookmarkExport();
   renderHotkeys();
   bindHotkeys();
 }

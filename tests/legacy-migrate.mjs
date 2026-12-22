@@ -1,8 +1,11 @@
-/* 旧格式备份迁移（1.5.8）
+/* 旧格式备份迁移（1.6.9 适配自 1.5.8）
    跑法：node tests/legacy-migrate.mjs
-   覆盖：1.5.1 四文件备份 → 恢复并转写新快照 / 1.5.0 单文件备份 → 恢复 /
+   覆盖：1.5.1 四文件备份 → 恢复并转写成 ver3 整段快照 / 1.5.0 单文件备份 → 恢复 /
          新快照优先于旧文件 / 迁移不误删本机稍后读 / 云端全空报 empty /
-         迁移后再次恢复直接读新快照 / 连接测试能报告「云端是旧备份」。 */
+         迁移后再次恢复直接读新快照 / 连接测试能报告「云端是旧备份」。
+   与 1.5.8 的关键差异：旧备份里的分组是 groupidx + group.<id> 分片，
+   1.6.9 的 isSnapshotKey 已不认它们，迁移时用 isLegacyScoped 收下，
+   落盘后由 loadData 合并成 monk.groups.v1 整段，转写的新快照必须是 ver3 整段。 */
 import assert from 'node:assert/strict';
 
 const results = [];
@@ -23,7 +26,7 @@ globalThis.document = {
   getElementById: () => el()
 };
 globalThis.chrome = {
-  runtime: { id: 'test', getManifest: () => ({ version: '1.5.8' }), getURL: (p) => p },
+  runtime: { id: 'test', getManifest: () => ({ version: '1.6.9' }), getURL: (p) => p },
   storage: {
     local: {
       get(k, cb) {
@@ -43,7 +46,7 @@ globalThis.chrome = {
     onChanged: { addListener() {}, removeListener() {} }
   }
 };
-globalThis.__FIRSTLIGHT_VERSION__ = '1.5.8';
+globalThis.__FIRSTLIGHT_VERSION__ = '1.6.9';
 
 const mem = {};
 const dav = {};
@@ -119,6 +122,12 @@ ok('已转换成新快照', r.converted === true);
 ok('云端出现 fl-snapshot.json', SNAP in dav);
 const migratedSnap = JSON.parse(dav[SNAP]);
 ok('新快照里没有旧文件残留的空段', Object.keys(migratedSnap.records).every((k) => migratedSnap.records[k]?.v != null));
+ok('转写成 ver3', migratedSnap.ver === 3, String(migratedSnap.ver));
+ok('分组转成整段 monk.groups.v1', Array.isArray(migratedSnap.records['monk.groups.v1']?.v));
+ok('新快照不残留老分片键',
+  !('monk.groupidx.v1' in migratedSnap.records) &&
+  !Object.keys(migratedSnap.records).some((k) => k.startsWith('monk.group.') && k !== 'monk.groups.v1'));
+ok('新快照含稍后读（本机数据一并转写）', 'monk.reading.v1' in migratedSnap.records);
 let d = await store.loadData();
 ok('城市恢复', d.settings.weatherCity === '杭州', d.settings.weatherCity);
 ok('分组恢复', d.groups.some((g) => g.sites?.some((s) => s.id === 's1')));
@@ -177,7 +186,7 @@ ok('没有新快照', t.hasSnapshot === false);
 ok('检测到旧分文件备份', t.hasLegacy === true && t.legacyKind === 'split');
 dav[SNAP] = JSON.stringify({ app: 'firstlight', kind: 'snapshot', ver: 2, savedAt: T, records: {} });
 t = await sync.testWebdav(DCONF);
-ok('有新快照时优先报新快照', t.hasSnapshot === true && t.hasLegacy === false);
+ok('有新快照时优先报新快照', t.hasSnapshot === true && t.hasLegacy === undefined, JSON.stringify(t));
 
 const pass = results.filter(Boolean).length;
 console.log(`\n结果：${pass}/${results.length} 通过`);

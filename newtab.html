@@ -315,11 +315,21 @@
 
     <section class="field">
       <label>网站卡片</label>
-      <div class="seg" id="siteSeg">
+      <div class="seg seg-3" id="siteSeg">
         <button data-val="standard" type="button">只看名字</button>
         <button data-val="detail" type="button">名字 + 简介</button>
+        <button data-val="circle" type="button">圆形极简</button>
       </div>
-      <p class="hint">简介会自动获取；也可以在编辑网站时自己写一句。忘了网站叫什么时，搜简介也能搜到。</p>
+      <p class="hint">前两档是 2.4:1 横版卡片；圆形极简只有 88px 的圆和下方网站名。简介会自动获取，也能自己写一句；搜简介能搜到网站。</p>
+    </section>
+
+    <section class="field switch-row">
+      <label>纯文字模式</label>
+      <label class="switch">
+        <input id="textOnlyToggle" type="checkbox">
+        <span></span>
+      </label>
+      <p class="hint">打开后不再取网站图标：卡片、Dock、搜索建议和收藏弹窗都只用网站名的第一个字。与上面的三种卡片形态独立——圆形极简的圆里也会跟着变成首字；关掉就恢复网站图标。</p>
     </section>
 
     <section class="field">
@@ -384,6 +394,7 @@
       <label>数据</label>
       <div class="row">
         <button class="btn" id="btnImportBm" type="button">从浏览器收藏夹导入</button>
+        <button class="btn" id="btnExportBm" type="button">导出到浏览器收藏夹</button>
       </div>
       <div class="row">
         <button class="btn" id="btnExport" type="button">导出备份</button>
@@ -573,7 +584,8 @@
       <p>卡片第一次滚到眼前时会问你要不要自动获取简介，不点也不影响使用——没抓到简介的卡片会用「分组名 · 域名」兜底。模式在设置抽屉的「网站卡片」里切换。</p>
 
       <h3>📥 把浏览器收藏夹搬进来</h3>
-      <p>设置 → 数据 → 「从浏览器收藏夹导入」，或者在卡片区点「导入收藏夹」。收藏夹里的每个文件夹会变成一个分组，导入前可以勾选要哪些；重复的网址会自动跳过，导错了还能点提示条上的「撤销」。</p>
+      <p>设置 → 数据 → 「从浏览器收藏夹导入」，或者在卡片区点「导入收藏夹」。收藏夹里的每个文件夹会变成一个分组，子目录也会各自成组且沿用原来的目录名；导入前可以勾选要哪些，重复的网址会自动跳过，导错了还能点提示条上的「撤销」。</p>
+      <p>反过来点「导出到浏览器收藏夹」，每个分组会在浏览器书签栏的「初见」目录下变成一个同名子目录，卡片变成书签；重复导出只补新增，不会产生重复项。</p>
 
       <h3>📌 智能 Dock</h3>
       <p>底部 Dock 默认是<b>智能模式</b>——自动收录你用得最多的 5 个网站并按频率排序，点击次数越多排位越靠前。编辑模式下可以手动屏蔽某个站（✕ 按钮）。</p>

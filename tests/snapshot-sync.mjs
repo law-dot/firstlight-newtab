@@ -86,9 +86,13 @@ ok('云端出现快照', SNAP in dav);
 const s1 = readSnap();
 ok('快照有 savedAt（仅展示用）', Number.isFinite(s1.savedAt));
 ok('没有 gen / deviceId 判据字段', s1.gen === undefined && s1.deviceId === undefined);
-ok('ver=2', s1.ver === 2);
+ok('ver=3（整段化）', s1.ver === 3);
 ok('城市进快照', s1.records['monk.settings.v1'].v.weatherCity === '北京');
-ok('记录非空', Object.keys(s1.records).length >= 9);
+ok('groups 整段一条进快照', Array.isArray(s1.records['monk.groups.v1']?.v));
+ok('快照不再有分片/索引/墓碑键',
+  !('monk.groupidx.v1' in s1.records) && !('monk.sitetombs.v1' in s1.records) &&
+  !Object.keys(s1.records).some((k) => k.startsWith('monk.group.') && k !== 'monk.groups.v1'));
+ok('9 段记录', Object.keys(s1.records).length === 9);
 
 console.log('[2] 本机改动不自动碰网盘（U 盘：不点就不读写）');
 const beforePut = dav[SNAP];
@@ -110,8 +114,7 @@ ok('依然没有 gen', s2.gen === undefined);
 console.log('[4] 从网盘恢复：整包覆盖本机（另一台改过的数据全盘接收）');
 const cloud = JSON.parse(JSON.stringify(s2));
 cloud.records['monk.settings.v1'].v.weatherCity = '上海';
-const gGroup = Object.keys(cloud.records).find((k) => k.startsWith('monk.group.'));
-cloud.records[gGroup].v.sites = [{ id: 's9', title: '办公室站点', url: 'https://o.com' }];
+cloud.records['monk.groups.v1'].v[0].sites = [{ id: 's9', title: '办公室站点', url: 'https://o.com' }];
 dav[SNAP] = JSON.stringify(cloud);
 r = await sync.restoreFromCloud();
 ok('恢复成功', r.ok, JSON.stringify(r));

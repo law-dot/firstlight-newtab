@@ -8,16 +8,23 @@
 
 ## 一、存储位置总览
 
+> **1.6.0 起**：放弃浏览器账号同步（`storage.sync`），存储后端是 `chrome.storage.local` +
+> `unlimitedStorage` 权限，**没有 8KB 单条上限**。数据从「分片 + 索引 + 墓碑」改为
+> **9 段整段存储**——一段一条记录，全部进快照。
+
 | 位置 | 技术 | 装什么 | 进网盘快照？ |
 |---|---|---|---|
-| 主数据 | `chrome.storage.local`，按 `monk.<段>.v1` 分段 | 设置、开关、收藏、待办…… | **是**（11 类键） |
-| 壁纸原图 | IndexedDB，库 `monk` / 表 `files`，键 `wallpaper` | 二进制图片 blob | **否**（体积大，换机重下） |
+| 主数据 | `chrome.storage.local`，9 个 `monk.<段>.v1` 整段键 | 设置、开关、收藏、待办…… | **是**（9 段各一条） |
+| 自定义壁纸原图 | `settings.wallpaper.data`，压缩后的 JPEG dataURL | 用户上传的图 | **是**（随 settings 段整包走，1.6.0 起） |
+| 壁纸运行缓存 | IndexedDB，库 `monk` / 表 `files`，键 `wallpaper` / `online:*` | 二进制 blob（本机缓存） | **否**（可从 dataURL 或网址重建） |
 | 本机键 | `chrome.storage.local`，`monk.<名>.v1` | 网盘凭据、队列、缓存等 | **否** |
-| 网盘 | WebDAV 单文件 `fl-snapshot.json` | 上面「主数据」的整包拷贝 | —（它本身就是备份） |
+| 网盘 | WebDAV 单文件 `fl-snapshot.json`（ver 3） | 上面「主数据」的整包拷贝 | —（它本身就是备份） |
 
 预览环境（普通网页无扩展 API）下 `storage.local` 退回 `localStorage`，字段结构不变。
 
-**快照边界的确切规则**（`sync.js` 的 `snapshotRecords()`）：`loadUnits()` 返回的每一条 `{v, updatedAt}` 记录全部进快照，没有白名单。也就是说——凡是按「数据段」格式存的键都进，凡是按「本机键值」格式存的键都不进。这是判断某字段进不进快照的唯一依据。
+**快照边界的确切规则**（`schema.js` 的 `isSnapshotKey()`）：9 个整段键之外的全部不进。
+老版本（≤1.5.7）的 `monk.groupidx.v1` / `monk.group.<id>.v1` / `monk.sitetombs.v1` 是
+历史格式，升级时一次性迁移成整段后删除，不再进快照；ver 2 的老快照仍可恢复（恢复后自动迁移）。
 
 ---
 
@@ -52,7 +59,8 @@
 | `fxMode` | 天气动效 | `always` | `off` / `idle` / `always` |
 | `todoMode` | 待办栏形态 | `fab` | `fab` / `docked` / `hidden` |
 | `dockMode` | Dock 模式 | `auto` | `auto` / `manual` / `off` |
-| `siteMode` | 网站卡片 | `detail` | `standard` / `detail` |
+| `siteMode` | 网站卡片 | `detail` | `standard`（只看名字）/ `detail`（名字+简介）/ `circle`（1.6.5 圆形极简：88px 圆 + 下方网站名）。横版两档统一 2.4:1 |
+| `siteTextOnly` | 纯文字开关（1.6.4） | `false` | `true` = 不取图标、只用首字；与 `siteMode` 三档都独立，圆形极简的圆里也遵守 |
 | `viewMode` | 标准/极简视图 | `standard` | `standard` / `minimal` |
 | `layout` | 卡片布局 | `standard` | `compact` / `standard` / `comfortable` |
 | `onlineMode` | 在线壁纸切换 | `daily` | `daily` / `rotate` / `interval` |
@@ -72,8 +80,9 @@
 |---|---|---|---|
 | `wallpaper.type` | 壁纸类型 | `online` | `color` / `preset` / `image` / `online` |
 | `wallpaper.value` | 壁纸值 | `''` | 颜色值 / 预设 id / 图片地址 |
+| `wallpaper.data` | 自定义壁纸图片 | `''` | 压缩 JPEG 的 dataURL，随快照备份（1.6.0 起） |
 | `wallpaper.blur` | 模糊半径 | `12` | 0–40 px |
-| `wallpaper.online` | 当前在线图信息 | 无 | `{source, sourceName, url, fetchedAt}` |
+| `wallpaper.online` | 当前在线图信息 | 无 | `{source, sourceName, url, fetchedAt}`（缓存） |
 | `weather` | **天气缓存** | `null` | 抓回的天气数据 + `fetchedAt` |
 | `noCityHint` | 「没填城市」提示已弹过 | `false` | 布尔 |
 | `showOnboarding` | 显示新手引导 | `true` | 布尔 |
@@ -86,15 +95,19 @@
 
 ---
 
-## 三、收藏的标签页：分组分片
+## 三、收藏的标签页：分组整段
 
-这是唯一按条拆开存的数据。一个分组一条记录，分组顺序另有索引。
+1.6.0 起**一段一条**：所有分组挤在 `monk.groups.v1` 一条记录里，没有索引、没有墓碑。
+分组数量、每组站点数量都**没有上限**（本地 `unlimitedStorage`，整包快照装得下）。
+删除传播靠整包快照替换——云端没有的整段在本机直接删掉，不需要墓碑。
 
 | 键 | 内容 | 进快照？ |
 |---|---|---|
-| `monk.groupidx.v1` | 分组 id 的有序数组 + 删除墓碑 `d` | 是 |
-| `monk.group.<id>.v1` | 单个分组 `{id, name, sites[]}` | 是 |
-| `monk.sitetombs.v1` | 卡片删除墓碑 `{siteId: 删除时间}` | 是 |
+| `monk.groups.v1` | 分组数组 `[{id, name, sites[]}]`（顺序即显示顺序） | 是 |
+
+> 老格式 `monk.groupidx.v1` + `monk.group.<id>.v1` + `monk.sitetombs.v1` 只在升级时
+> 一次性迁移成上面这一条：应用墓碑 → 整包备份到 `monk.migrate.backup.v1` → 写整段并自检 →
+> 删老键。导入收藏夹也不再按 40 个硬拆文件夹，一个大文件夹就是一个分组。
 
 **站点（site）字段**——即"收藏了哪些标签页"：
 
@@ -129,12 +142,15 @@
 |---|---|---|
 | `monk.syncconf.v1` | 网盘地址 / 账号 / 应用密码 / 模式 | 新机器得先知道去哪读备份；密码明文留本机 |
 | `monk.popupconf.v1` | 弹窗上次选的分组 | 各机器分组布局本来就不同 |
+| `monk.lastgroup.v1` | 新标签页上次选中的分组（1.6.2） | 本机使用习惯，各设备独立；刷新/关页后回到上次看的组 |
 | `monk.pendingadds.v1` | 弹窗收藏的瞬态队列 | popup 与 newtab 两个运行环境间的接力，读完即删 |
 | `monk.pendingreads.v1` | 弹窗「加入稍后读」队列 | 同上 |
 | `monk.feedcache.v1` | RSS 条目抓取缓存 | 各机自己重抓即可 |
+| `monk.iconhd.v1` | 高清图标解析结果：`{ origin: url \| null }`（1.6.8 起，1.6.9 兼容原格式） | 各机自己探测即可；`null` 表示确认没有高清，下次开页直接落首字、不再重试 |
+| IndexedDB `monk/files` 的 `icon:<origin>` | 高清图标**图片本体** blob（1.6.9） | 本机缓存，不进快照；命中后 `objectURL` 直出、零网络请求。跨域读不到本体时留空，凭上一条的 URL 直接显示高清图 |
 | `monk.cloudpre.v1` | 覆盖前快照（撤销票据） | 1.5.5 起撤销功能已删，键成为遗留 |
 | `monk.migrate.backup.v1` | 旧版数据迁移备份 | 一次性回捞用 |
-| `monk.data.v1` / `monk.groups.v1` | 1.4.1 前的单 blob 旧格式 | 迁完即删，残留无害 |
+| `monk.data.v1` | 1.4.1 前的单 blob 旧格式 | 迁完即删，残留无害（`monk.groups.v1` 是 1.6.0 起的整段分组主键，**进快照**，见第三节） |
 
 ---
 
@@ -144,19 +160,19 @@
 {
   "app": "firstlight",
   "kind": "snapshot",
-  "ver": 2,
+  "ver": 3,
   "savedAt": 1734000000000,
-  "appVer": "1.5.7",
+  "appVer": "1.6.0",
   "records": {
-    "monk.settings.v1":  { "v": { ...所有设置字段... }, "updatedAt": 1734000000000 },
-    "monk.groupidx.v1":  { "v": ["分组id"...], "d": {}, "updatedAt": ... },
-    "monk.group.<id>.v1":{ "v": { "id", "name", "sites": [...] }, "updatedAt": ... },
-    "...": "其余 8 个数据段原样带上"
+    "monk.settings.v1":  { "v": { ...所有设置字段，含 wallpaper.data... }, "updatedAt": ... },
+    "monk.groups.v1":    { "v": [{ "id", "name", "sites": [...] }, ...], "updatedAt": ... },
+    "...": "其余 7 个数据段各一条整段记录"
   }
 }
 ```
 
 `backupToCloud()` 整包 PUT 覆盖；`restoreFromCloud()` 整包下载、`applySnapshot()` 先删掉本机多出的键再逐条写回——**全量覆盖语义**，所以云端没有的收藏在本机会被删掉，这是 U 盘模型预期行为。
+ver 2 老快照（含分片）仍可恢复：写回后 `loadData()` 自动把分片迁移成整段，老键随即删除。
 
 ---
 
@@ -173,7 +189,7 @@
 | --- | --- | --- |
 | `store.js#makeDefault()` | `settingsDefaults()` → 全部默认值 | 强：删掉手写清单 |
 | `store.js#normalize()` | `normalizeSettings()` → 校验、范围、旧版迁移 | 强：非法值回落默认值 |
-| `settings.js#syncSettingsUI()` | `SETTINGS_FIELDS[].ui` → 20 个简单控件回填 | 强：新增 UI 字段只改字典 |
+| `settings.js#syncSettingsUI()` | `SETTINGS_FIELDS[].ui` → 21 个简单控件回填 | 强：新增 UI 字段只改字典 |
 | `sync.js` | `SNAPSHOT` + `isSnapshotKey()` → 文件名、版本、快照边界 | 强：本机键进不了快照 |
 | `tests/schema.mjs` | 字典自检 + 与 `newtab.html` 的控件 id 对齐 | 强：写错 id 测试就红 |
 
@@ -182,9 +198,11 @@
 已确认的边界：
 
 - `weather` 与 `wallpaper.online` 标为 `cache`，不是用户设置，但仍随 settings 整段进快照（U 盘整包语义）。
+- `wallpaper.data` 是用户上传图的 dataURL，随 settings 进快照；IndexedDB 里的 blob 只是本机缓存，换机靠 dataURL 重建。
 - `monk.cloudpre.v1` / `monk.migrate.backup.v1` 等遗留键不进快照；`cloudpre` 的读写函数已删（撤销功能在 1.5.5 就取消了）。
 - 本机多窗口监听仍会重渲染页面，但 `app.js` 不再把本页旧数据顶回去；整包接收统一走 `state.adoptRemoteData()`。
+- 1.6.0 数据整段化：9 段各一条，无分片/索引/墓碑；老分片升级时一次性迁移并留备份。
 
 ---
 
-*清单版本：对照代码 1.5.7 · 更新日期 2026-12-12*
+*清单版本：对照代码 1.6.0 · 更新日期 2026-12-19*

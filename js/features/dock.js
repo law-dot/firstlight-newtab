@@ -2,7 +2,7 @@
 // auto   = 智能：按点击统计自动收录 Top5，编辑模式下可屏蔽站点（不再自动收录）
 // manual = 手动：编辑模式下从分组拖入置顶，支持 dock 内部拖拽排序
 // off    = 关闭
-import { state, persist } from '../core/state.js';
+import { state, persist, textOnlyIcons } from '../core/state.js';
 import { $, hostOf, installIcon, clearDropMarks, toast } from '../core/utils.js';
 
 /* ---------- 使用统计：智能 Dock 的数据源 ---------- */
@@ -61,7 +61,8 @@ function makeDockIcon(site) {
 
   const ico = document.createElement('div');
   ico.className = 'ico';
-  installIcon(ico, site); // 与卡片共用：图标库优先 + 150ms 首字兜底
+  // 与卡片共用同一套取图标策略；纯文字模式下直接落首字，零图标请求。
+  installIcon(ico, site, { textOnly: textOnlyIcons() });
   el.append(ico);
   return el;
 }

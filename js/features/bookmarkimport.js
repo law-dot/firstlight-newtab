@@ -2,16 +2,16 @@
 // 只做**一次性拷贝**，不做双向同步：书签是书签，初见是初见，
 // 免得和浏览器自带的书签管理器抢地盘。但导入是幂等的——按网址去重，
 // 再点一次只会补新增的，不会产生重复卡片。
-import { state, persist } from '../core/state.js';
-import { $, $$, toast, toastAction, normalizeUrl, hostOf } from '../core/utils.js';
+import { state, persist, setActiveGroup } from '../core/state.js';
+import { $, $$, toast, toastAction } from '../core/utils.js';
 import { uid, makeDefault } from '../core/store.js';
 import { renderAll } from '../app.js';
+import { planFromTree } from './bookmarkplan.js';
+import { cleanUrl, urlKey, titleOf, uniqueName } from './bookmarkutils.js';
+export { planFromTree, urlKey };
 
-const MAX_TITLE = 20;
-const MAX_GROUP_NAME = 12;
-// 单个分组能安全同步的上限：storage.sync 单条 8KB ≈ 49 个站点，
-// 超了整组不同步（见 sync.js pushRecords）。导入时按 40 个一组拆开留余量。
-const SAFE_GROUP_SITES = 40;
+// 1.6.0：存储已整段化（chrome.storage.local + unlimitedStorage，无单条大小上限），
+// 文件夹（含各级子目录）各自导入为一个分组，不再按 40 个硬拆。整包快照也装得下。
 
 let lastImport = null; // 上一次导入的结果，撤销用
 
@@ -38,128 +38,9 @@ function dismissImportNote() {
   renderAll(); // 引导条换成卡片区那个安静的「导入收藏夹」格子
 }
 
-/* ---------- 读树 → 计划 ---------- */
-function collect(node, items) {
-  for (const child of node.children || []) {
-    if (child.url) items.push({ title: child.title || '', url: child.url });
-    else if (child.children) collect(child, items);
-  }
-}
-
-// 顶层文件夹 → 一个分组；文件夹里再深的内容拍平并入父组；
-// 直接挂在「书签栏 / 收藏夹栏」下的散书签统一进一个「收藏夹」分组。
-export function planFromTree(tree) {
-  const plan = [];
-  const loose = [];
-  const roots = Array.isArray(tree) ? tree : [];
-  for (const root of roots) {
-    for (const container of root.children || []) {
-      for (const child of container.children || []) {
-        if (child.url) {
-          loose.push({ title: child.title || '', url: child.url });
-          continue;
-        }
-        if (!child.children) continue;
-        const items = [];
-        collect(child, items);
-        if (items.length) {
-          plan.push({
-            key: child.id,
-            name: child.title || '未命名',
-            from: container.title || '',
-            items
-          });
-        }
-      }
-    }
-  }
-  if (loose.length) {
-    plan.push({ key: 'loose', name: '收藏夹', from: '', items: loose, loose: true });
-  }
-  return plan;
-}
-
-/* ---------- 网址与标题清洗 ---------- */
-function cleanUrl(raw) {
-  const u = normalizeUrl(raw);
-  if (!u || !/^https?:/i.test(u)) return '';
-  return u;
-}
-
-// 去重键：协议 + 主机 + 路径（去掉末尾 / 和 #hash），保留 query
-export function urlKey(raw) {
-  try {
-    const u = new URL(raw);
-    const path = u.pathname.replace(/\/+$/, '');
-    return `${u.protocol}//${u.host}${path}${u.search}`.toLowerCase();
-  } catch {
-    return String(raw || '').toLowerCase();
-  }
-}
-
-/* ---------- 大文件夹智能拆分 ----------
-   收藏夹全堆在默认文件夹里是常态，一个组塞几百个站点既看不过来，
-   也撞同步单条上限。拆法：同域名的排一起（大头域名在前，长尾按字母序），
-   再按 SAFE_GROUP_SITES 切块——切块边界尽量落在域名交界，同一批里
-   站点尽量是「一家」的。首组沿用原文件夹名，后续加序号。 */
-function splitSites(sites, baseName) {
-  if (sites.length <= SAFE_GROUP_SITES) return [{ name: baseName, sites }];
-  const byHost = new Map();
-  for (const s of sites) {
-    let h = '';
-    try {
-      h = new URL(s.url).host.replace(/^www\./, '');
-    } catch {
-      /* 拿不到 host 的归入长尾 */
-    }
-    if (!byHost.has(h)) byHost.set(h, []);
-    byHost.get(h).push(s);
-  }
-  const clusters = [...byHost.entries()]
-    .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
-    .map(([, list]) => list);
-  const chunks = [];
-  let cur = [];
-  for (const cluster of clusters) {
-    if (cluster.length > SAFE_GROUP_SITES) {
-      // 单个域名自己就超了，只能硬切
-      if (cur.length) {
-        chunks.push(cur);
-        cur = [];
-      }
-      for (let i = 0; i < cluster.length; i += SAFE_GROUP_SITES) {
-        chunks.push(cluster.slice(i, i + SAFE_GROUP_SITES));
-      }
-      continue;
-    }
-    if (cur.length + cluster.length > SAFE_GROUP_SITES) {
-      chunks.push(cur);
-      cur = [];
-    }
-    cur = cur.concat(cluster);
-  }
-  if (cur.length) chunks.push(cur);
-  return chunks.map((chunk, i) => ({
-    name: i === 0 ? baseName : `${baseName} ${i + 1}`,
-    sites: chunk
-  }));
-}
-
-function titleOf(raw, url) {
-  const t = String(raw || '').replace(/\s+/g, ' ').trim();
-  return (t || hostOf(url)).slice(0, MAX_TITLE);
-}
-
-function uniqueName(base, used) {
-  const name = String(base || '收藏夹').trim().slice(0, MAX_GROUP_NAME) || '收藏夹';
-  if (!used.has(name)) return name;
-  for (let i = 2; i < 100; i += 1) {
-    const suffix = ` ${i}`;
-    const candidate = name.slice(0, MAX_GROUP_NAME - suffix.length) + suffix;
-    if (!used.has(candidate)) return candidate;
-  }
-  return name;
-}
+/* ---------- 读树 → 计划（递归解析在 bookmarkplan.js） ---------- */
+// 每个含书签的文件夹各自成组，组名沿用浏览器目录原名，不再拍平进父组；
+// 预览里显示完整路径以区分同名目录；容器散书签按「书签栏 / 其他收藏夹」分别成组。
 
 /* ---------- 预览对话框 ---------- */
 export async function openImportDialog() {
@@ -186,8 +67,7 @@ export async function openImportDialog() {
   const total = usable.reduce((n, p) => n + p.items.length, 0);
   const nGroups = state.data.groups.length;
   $('#importSummary').textContent =
-    `找到 ${usable.length} 个文件夹、${total} 个书签。勾选的文件夹会各建一个分组，已有的网站不会重复添加。` +
-    `超过 ${SAFE_GROUP_SITES} 个的文件夹会按同域名就近自动拆成多个分组，保证每组都能正常同步。`;
+    `找到 ${usable.length} 个文件夹、${total} 个书签。每个文件夹（含子文件夹）会各建一个分组，已有的网站不会重复添加。`;
   $('#importHint').textContent = nGroups
     ? `当前已有 ${nGroups} 个分组，导入的分组会排在后面。`
     : '';
@@ -203,12 +83,11 @@ export async function openImportDialog() {
 
     const name = document.createElement('span');
     name.className = 'import-name';
-    name.textContent = folder.name + (folder.loose ? '（书签栏上散着的）' : '');
+    name.textContent = (folder.display || folder.name) + (folder.loose ? '（散放的）' : '');
 
     const count = document.createElement('span');
     count.className = 'import-count';
-    const parts = Math.ceil(folder.items.length / SAFE_GROUP_SITES);
-    count.textContent = `${folder.items.length} 个${parts > 1 ? ` · 约拆 ${parts} 组` : ''}`;
+    count.textContent = `${folder.items.length} 个`;
 
     row.append(cb, name, count);
     list.append(row);
@@ -259,14 +138,12 @@ export function importSelected() {
       sites.push({ id: uid(), title: titleOf(item.title, url), url, icon: '', desc: '', autoDesc: '' });
     }
     if (!sites.length) continue;
-    // 超过安全上限的文件夹自动拆成多个分组
-    for (const part of splitSites(sites, folder.name)) {
-      const group = { id: uid(), name: uniqueName(part.name, usedNames), sites: part.sites };
-      usedNames.add(group.name);
-      state.data.groups.push(group);
-      created.push(group);
-      added += part.sites.length;
-    }
+    // 1.6.0：一个文件夹 = 一个分组，不再按大小硬拆（无 8KB 限制）
+    const group = { id: uid(), name: uniqueName(folder.name, usedNames), sites };
+    usedNames.add(group.name);
+    state.data.groups.push(group);
+    created.push(group);
+    added += sites.length;
   }
 
   if (!added) {
@@ -275,7 +152,7 @@ export function importSelected() {
   }
 
   state.data.settings.showImportCta = false;
-  state.activeGroupId = created[0].id;
+  setActiveGroup(created[0].id);
   persist();
   renderAll();
 
@@ -293,7 +170,7 @@ export function undoLastImport() {
   state.data.groups = state.data.groups.filter((g) => !ids.has(g.id));
   if (!state.data.groups.length) state.data.groups = makeDefault().groups;
   lastImport = null;
-  state.activeGroupId = state.data.groups[0].id;
+  setActiveGroup(state.data.groups[0].id);
   persist();
   renderAll();
   toast(`已撤销导入，移除了 ${before - state.data.groups.length} 个分组`);
